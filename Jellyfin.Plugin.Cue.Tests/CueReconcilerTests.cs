@@ -19,6 +19,8 @@ public sealed class CueReconcilerTests
     private readonly Mock<ILibraryManager> _library = new();
     private readonly Mock<IMediaStreamRepository> _streams = new();
     private readonly List<BaseItem> _created = [];
+    private readonly List<BaseItem> _createParents = [];
+    private readonly List<BaseItem> _deleteParents = [];
     private readonly List<BaseItem> _deleted = [];
     private readonly List<BaseItem> _updated = [];
 
@@ -28,11 +30,19 @@ public sealed class CueReconcilerTests
 
         _library
             .Setup(m => m.CreateItems(It.IsAny<IReadOnlyList<BaseItem>>(), It.IsAny<BaseItem>(), It.IsAny<CancellationToken>()))
-            .Callback((IReadOnlyList<BaseItem> items, BaseItem parent, CancellationToken token) => _created.AddRange(items));
+            .Callback((IReadOnlyList<BaseItem> items, BaseItem parent, CancellationToken token) =>
+            {
+                _created.AddRange(items);
+                _createParents.Add(parent);
+            });
 
         _library
             .Setup(m => m.DeleteItem(It.IsAny<BaseItem>(), It.IsAny<DeleteOptions>(), It.IsAny<BaseItem>(), It.IsAny<bool>()))
-            .Callback((BaseItem item, DeleteOptions options, BaseItem parent, bool notify) => _deleted.Add(item));
+            .Callback((BaseItem item, DeleteOptions options, BaseItem parent, bool notify) =>
+            {
+                _deleted.Add(item);
+                _deleteParents.Add(parent);
+            });
 
         _library
             .Setup(m => m.UpdateItemAsync(It.IsAny<BaseItem>(), It.IsAny<BaseItem>(), It.IsAny<ItemUpdateType>(), It.IsAny<CancellationToken>()))
@@ -187,6 +197,41 @@ public sealed class CueReconcilerTests
 
         Assert.Equal(0, summary.Removed);
         Assert.Empty(_deleted);
+    }
+
+    [Fact]
+    public async Task TracksAreParentedOnTheAlbumInstanceTheLibraryManagerHandsOut()
+    {
+        using var library = new TempLibrary();
+        var album = AlbumOnDisk(library, Samples.Simple);
+        var cached = new MusicAlbum { Id = album.Id, Name = album.Name, Path = album.Path, Children = [] };
+        var reconciler = Reconcile(album, [], Store());
+        _library.Setup(m => m.GetItemById(album.Id)).Returns(cached);
+
+        await reconciler.RunAsync(null, CancellationToken.None).ConfigureAwait(true);
+
+        Assert.Same(cached, Assert.Single(_createParents));
+        Assert.All(_created, item => Assert.Equal(cached.Id, item.ParentId));
+    }
+
+    [Fact]
+    public async Task OrphansAreRemovedFromTheAlbumInstanceTheLibraryManagerHandsOut()
+    {
+        using var library = new TempLibrary();
+        var album = AlbumOnDisk(library, Samples.Simple);
+        var store = Store();
+        var image = store.Read(album.Path).Image!;
+        var existing = image.Boundaries.Select(b => CueItemFactory.Build(image, b, album)).ToList();
+        var cached = new MusicAlbum { Id = album.Id, Name = album.Name, Path = album.Path, Children = [] };
+        var reconciler = Reconcile(album, existing, store);
+        _library.Setup(m => m.GetItemById(album.Id)).Returns(cached);
+
+        System.IO.File.Delete(image.CuePath);
+
+        await reconciler.RunAsync(null, CancellationToken.None).ConfigureAwait(true);
+
+        Assert.Equal(3, _deleted.Count);
+        Assert.All(_deleteParents, parent => Assert.Same(cached, parent));
     }
 
     private static CueSheetStore Store() => new(NullLogger<CueSheetStore>.Instance);

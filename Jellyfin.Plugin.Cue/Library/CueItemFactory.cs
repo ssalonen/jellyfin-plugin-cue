@@ -27,9 +27,12 @@ public static class CueItemFactory
         var performer = written?.Performer ?? image.Sheet.Performer;
         var albumArtist = image.Sheet.Performer ?? performer;
 
+        var id = CueTrackIds.TrackId(image.AudioPath, boundary.Number);
+
         var audio = new Audio
         {
-            Id = CueTrackIds.TrackId(image.AudioPath, boundary.Number),
+            Id = id,
+            PresentationUniqueKey = id.ToString("N", CultureInfo.InvariantCulture),
             Path = string.Empty,
             IsVirtualItem = false,
             Name = written?.Title ?? string.Create(CultureInfo.InvariantCulture, $"Track {boundary.Number:00}"),

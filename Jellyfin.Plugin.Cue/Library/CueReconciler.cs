@@ -94,9 +94,16 @@ public sealed class CueReconciler
         foreach (var album in albums)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            foreach (var item in Owned(album))
+            var owned = Owned(album);
+            if (owned.Count == 0)
             {
-                Delete(item, album);
+                continue;
+            }
+
+            var parent = Canonical(album);
+            foreach (var item in owned)
+            {
+                Delete(item, parent);
                 removed++;
             }
         }
@@ -130,16 +137,21 @@ public sealed class CueReconciler
                 summary.Rejected++;
             }
 
-            foreach (var orphan in existing)
+            if (existing.Count > 0)
             {
-                Delete(orphan, album);
-                summary.Removed++;
+                var stale = Canonical(album);
+                foreach (var orphan in existing)
+                {
+                    Delete(orphan, stale);
+                    summary.Removed++;
+                }
             }
 
             return;
         }
 
         summary.Albums++;
+        var parent = Canonical(album);
 
         var byId = existing.ToDictionary(static i => i.Id);
         var create = new List<BaseItem>();
@@ -147,14 +159,14 @@ public sealed class CueReconciler
         foreach (var boundary in image.Boundaries)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var desired = CueItemFactory.Build(image, boundary, album);
+            var desired = CueItemFactory.Build(image, boundary, parent);
 
             if (byId.Remove(desired.Id, out var current))
             {
                 if (Apply(desired, current))
                 {
                     await _libraryManager
-                        .UpdateItemAsync(current, album, ItemUpdateType.MetadataEdit, cancellationToken)
+                        .UpdateItemAsync(current, parent, ItemUpdateType.MetadataEdit, cancellationToken)
                         .ConfigureAwait(false);
                     summary.Updated++;
                 }
@@ -168,12 +180,12 @@ public sealed class CueReconciler
 
         if (create.Count > 0)
         {
-            _libraryManager.CreateItems(create, album, cancellationToken);
+            _libraryManager.CreateItems(create, parent, cancellationToken);
         }
 
         foreach (var orphan in byId.Values)
         {
-            Delete(orphan, album);
+            Delete(orphan, parent);
             summary.Removed++;
         }
 
@@ -251,8 +263,17 @@ public sealed class CueReconciler
             changed = true;
         }
 
+        if (!string.Equals(current.PresentationUniqueKey, desired.PresentationUniqueKey, StringComparison.Ordinal))
+        {
+            current.PresentationUniqueKey = desired.PresentationUniqueKey;
+            changed = true;
+        }
+
         return changed;
     }
+
+    private MusicAlbum Canonical(MusicAlbum album) =>
+        _libraryManager.GetItemById(album.Id) as MusicAlbum ?? album;
 
     private List<Audio> Owned(MusicAlbum album) =>
         _libraryManager

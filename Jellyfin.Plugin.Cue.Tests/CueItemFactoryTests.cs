@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using Jellyfin.Plugin.Cue.Library;
 using MediaBrowser.Model.Entities;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -26,6 +28,29 @@ public sealed class CueItemFactoryTests
         Assert.Equal(string.Empty, item.Path);
         Assert.False(item.IsVirtualItem);
         Assert.Equal(typeof(MediaBrowser.Controller.Entities.Audio.Audio), item.GetType());
+    }
+
+    [Fact]
+    public void ATrackItemCarriesThePresentationUniqueKeyJellyfinGroupsOn()
+    {
+        using var library = new TempLibrary();
+        var image = Image(library);
+
+        var item = CueItemFactory.Build(image, image.Boundaries[1], null);
+
+        Assert.Equal(item.Id.ToString("N", System.Globalization.CultureInfo.InvariantCulture), item.PresentationUniqueKey);
+        Assert.Equal(item.CreatePresentationUniqueKey(), item.PresentationUniqueKey);
+    }
+
+    [Fact]
+    public void TwoTracksOfTheSameAlbumDoNotSharePresentationUniqueKeys()
+    {
+        using var library = new TempLibrary();
+        var image = Image(library);
+
+        var keys = image.Boundaries.Select(b => CueItemFactory.Build(image, b, null).PresentationUniqueKey).ToList();
+
+        Assert.Equal(keys.Count, new HashSet<string>(keys, StringComparer.Ordinal).Count);
     }
 
     [Fact]
