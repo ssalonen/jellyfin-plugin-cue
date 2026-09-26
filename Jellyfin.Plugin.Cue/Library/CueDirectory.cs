@@ -55,21 +55,26 @@ public static class CueDirectory
     /// Finds the cue sheet and the audio file of a single-file album on disk.
     /// </summary>
     /// <param name="directory">The folder to look in.</param>
-    /// <returns>The cue sheet and the audio file, or null.</returns>
-    public static (string Cue, string Audio)? Match(string directory)
+    /// <returns>What the folder holds, and whether it could be listed at all.</returns>
+    public static CueDirectoryScan Scan(string directory)
     {
         if (string.IsNullOrEmpty(directory))
         {
-            return null;
+            return default;
         }
 
         try
         {
-            return Match(Directory.EnumerateFiles(directory));
+            var match = Match(Directory.EnumerateFiles(directory));
+            return match is null ? default : new CueDirectoryScan(match.Value.Cue, match.Value.Audio, false);
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return default;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
-            return null;
+            return new CueDirectoryScan(null, null, true);
         }
     }
 }

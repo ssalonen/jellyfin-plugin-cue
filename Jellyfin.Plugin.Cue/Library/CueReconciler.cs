@@ -67,12 +67,13 @@ public sealed class CueReconciler
         }
 
         _logger.LogInformation(
-            "Cue sheets: {Albums} albums, {Created} tracks created, {Updated} updated, {Removed} removed, {Rejected} sheets rejected",
+            "Cue sheets: {Albums} albums, {Created} tracks created, {Updated} updated, {Removed} removed, {Rejected} sheets rejected, {Skipped} folders unreadable",
             summary.Albums,
             summary.Created,
             summary.Updated,
             summary.Removed,
-            summary.Rejected);
+            summary.Rejected,
+            summary.Skipped);
 
         return summary;
     }
@@ -107,12 +108,24 @@ public sealed class CueReconciler
 
     private async Task ReconcileAsync(MusicAlbum album, CueReconcileSummary summary, CancellationToken cancellationToken)
     {
+        var result = string.IsNullOrEmpty(album.Path) ? CueAlbumResult.NotAnAlbum : _store.Read(album.Path);
+
+        if (result.Unreadable)
+        {
+            summary.Skipped++;
+            _logger.LogWarning(
+                "Cue album {Path} could not be read, leaving its tracks untouched: {Reason}",
+                album.Path,
+                result.Error);
+            return;
+        }
+
         var existing = Owned(album);
-        var image = string.IsNullOrEmpty(album.Path) ? null : _store.Get(album.Path);
+        var image = result.Image;
 
         if (image is null)
         {
-            if (!string.IsNullOrEmpty(album.Path) && _store.ErrorFor(album.Path) is not null)
+            if (result.Status == CueAlbumStatus.Rejected)
             {
                 summary.Rejected++;
             }

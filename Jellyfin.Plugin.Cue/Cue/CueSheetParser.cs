@@ -14,7 +14,7 @@ public static partial class CueSheetParser
 
     private static readonly HashSet<string> _ignoredKeywords = new(StringComparer.Ordinal)
     {
-        "CDTEXTFILE", "FLAGS", "PREGAP", "POSTGAP", "POSTGAB", "TRACK_ISRC"
+        "CDTEXTFILE", "FLAGS", "PREGAP", "POSTGAP"
     };
 
     /// <summary>

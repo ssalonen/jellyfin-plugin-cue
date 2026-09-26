@@ -73,7 +73,7 @@ public class CueTrackMediaSourceProvider : IMediaSourceProvider
         var token = _signer.Sign(new SliceToken(audio.Id, audioPath, start, end, expires));
         var url = string.Create(
             CultureInfo.InvariantCulture,
-            $"{_applicationHost.GetApiUrlForLocalAccess().TrimEnd('/')}/{CueSliceRoutes.Base}/{CueSliceRoutes.Stream}/{token}");
+            $"{_applicationHost.GetApiUrlForLocalAccess(null, false).TrimEnd('/')}/{CueSliceRoutes.Base}/{CueSliceRoutes.Stream}/{token}");
 
         var image = _store.Get(Path.GetDirectoryName(audioPath) ?? string.Empty);
         var stream = image is null

@@ -1,0 +1,211 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Jellyfin.Plugin.Cue.Library;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.Audio;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Persistence;
+using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
+using Xunit;
+
+namespace Jellyfin.Plugin.Cue.Tests;
+
+public sealed class CueReconcilerTests
+{
+    private readonly Mock<ILibraryManager> _library = new();
+    private readonly Mock<IMediaStreamRepository> _streams = new();
+    private readonly List<BaseItem> _created = [];
+    private readonly List<BaseItem> _deleted = [];
+    private readonly List<BaseItem> _updated = [];
+
+    public CueReconcilerTests()
+    {
+        Jellyfin.Plugin.Cue.Cue.CueTextReader.RegisterCodePages();
+
+        _library
+            .Setup(m => m.CreateItems(It.IsAny<IReadOnlyList<BaseItem>>(), It.IsAny<BaseItem>(), It.IsAny<CancellationToken>()))
+            .Callback((IReadOnlyList<BaseItem> items, BaseItem parent, CancellationToken token) => _created.AddRange(items));
+
+        _library
+            .Setup(m => m.DeleteItem(It.IsAny<BaseItem>(), It.IsAny<DeleteOptions>(), It.IsAny<BaseItem>(), It.IsAny<bool>()))
+            .Callback((BaseItem item, DeleteOptions options, BaseItem parent, bool notify) => _deleted.Add(item));
+
+        _library
+            .Setup(m => m.UpdateItemAsync(It.IsAny<BaseItem>(), It.IsAny<BaseItem>(), It.IsAny<ItemUpdateType>(), It.IsAny<CancellationToken>()))
+            .Callback((BaseItem item, BaseItem parent, ItemUpdateType reason, CancellationToken token) => _updated.Add(item))
+            .Returns(Task.CompletedTask);
+    }
+
+    [Fact]
+    public async Task ANewCueAlbumGetsOneItemPerBoundary()
+    {
+        using var library = new TempLibrary();
+        var album = AlbumOnDisk(library, Samples.Simple);
+        var reconciler = Reconcile(album, [], Store());
+
+        var summary = await reconciler.RunAsync(null, CancellationToken.None).ConfigureAwait(true);
+
+        Assert.Equal(1, summary.Albums);
+        Assert.Equal(3, summary.Created);
+        Assert.Equal(0, summary.Removed);
+        Assert.Equal(3, _created.Count);
+        Assert.Empty(_deleted);
+        Assert.All(_created, item => Assert.Equal(album.Id, item.ParentId));
+        Assert.All(_created, item => Assert.Equal(string.Empty, item.Path));
+        Assert.Equal(new[] { "Speak to Me", "Breathe", "On the Run" }, _created.Select(i => i.Name).ToArray());
+    }
+
+    [Fact]
+    public async Task AnExistingTrackWhoseTitleChangedIsUpdatedNotRecreated()
+    {
+        using var library = new TempLibrary();
+        var album = AlbumOnDisk(library, Samples.Simple);
+        var store = Store();
+        var image = store.Read(album.Path).Image!;
+        var existing = image.Boundaries.Select(b => CueItemFactory.Build(image, b, album)).ToList();
+        existing[1].Name = "Stale title";
+
+        var summary = await Reconcile(album, existing, store).RunAsync(null, CancellationToken.None).ConfigureAwait(true);
+
+        Assert.Equal(0, summary.Created);
+        Assert.Equal(1, summary.Updated);
+        Assert.Equal(0, summary.Removed);
+        Assert.Empty(_created);
+        Assert.Empty(_deleted);
+        Assert.Equal("Breathe", Assert.Single(_updated).Name);
+    }
+
+    [Fact]
+    public async Task TracksOfAFolderThatStoppedBeingACueAlbumAreRemoved()
+    {
+        using var library = new TempLibrary();
+        var album = AlbumOnDisk(library, Samples.Simple);
+        var store = Store();
+        var image = store.Read(album.Path).Image!;
+        var existing = image.Boundaries.Select(b => CueItemFactory.Build(image, b, album)).ToList();
+
+        System.IO.File.Delete(image.CuePath);
+
+        var summary = await Reconcile(album, existing, store).RunAsync(null, CancellationToken.None).ConfigureAwait(true);
+
+        Assert.Equal(0, summary.Albums);
+        Assert.Equal(3, summary.Removed);
+        Assert.Equal(0, summary.Skipped);
+        Assert.Equal(3, _deleted.Count);
+    }
+
+    [Fact]
+    public async Task ASheetThatDroppedATrackRemovesOnlyThatTrack()
+    {
+        using var library = new TempLibrary();
+        var album = AlbumOnDisk(library, Samples.Simple);
+        var store = Store();
+        var image = store.Read(album.Path).Image!;
+        var existing = image.Boundaries.Select(b => CueItemFactory.Build(image, b, album)).ToList();
+
+        await Task.Delay(20).ConfigureAwait(true);
+        library.Write("Album/album.cue", Samples.SingleDigitIndex);
+
+        var summary = await Reconcile(album, existing, store).RunAsync(null, CancellationToken.None).ConfigureAwait(true);
+
+        Assert.Equal(2, summary.Updated);
+        Assert.Equal(1, summary.Removed);
+        Assert.Equal(3, Assert.Single(_deleted).IndexNumber);
+    }
+
+    [Fact]
+    public async Task AFolderThatCannotBeReadDeletesNothing()
+    {
+        using var library = new TempLibrary();
+        var album = AlbumOnDisk(library, Samples.Simple);
+        var store = Store();
+        var image = store.Read(album.Path).Image!;
+        var existing = image.Boundaries.Select(b => CueItemFactory.Build(image, b, album)).ToList();
+
+        var unreadable = new Mock<CueSheetStore>(NullLogger<CueSheetStore>.Instance) { CallBase = true };
+        unreadable.Setup(s => s.Read(album.Path)).Returns(CueAlbumResult.FromReadFailure("Input/output error"));
+
+        var summary = await Reconcile(album, existing, unreadable.Object).RunAsync(null, CancellationToken.None).ConfigureAwait(true);
+
+        Assert.Equal(1, summary.Skipped);
+        Assert.Equal(0, summary.Removed);
+        Assert.Equal(0, summary.Rejected);
+        Assert.Empty(_deleted);
+        Assert.Empty(_created);
+        Assert.Empty(_updated);
+        _library.Verify(
+            m => m.DeleteItem(It.IsAny<BaseItem>(), It.IsAny<DeleteOptions>(), It.IsAny<BaseItem>(), It.IsAny<bool>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task ARejectedSheetIsCountedAndItsStaleTracksGoAway()
+    {
+        using var library = new TempLibrary();
+        var album = AlbumOnDisk(library, Samples.Simple);
+        var store = Store();
+        var image = store.Read(album.Path).Image!;
+        var existing = image.Boundaries.Select(b => CueItemFactory.Build(image, b, album)).ToList();
+
+        await Task.Delay(20).ConfigureAwait(true);
+        library.Write("Album/album.cue", Samples.MultiFile);
+
+        var summary = await Reconcile(album, existing, store).RunAsync(null, CancellationToken.None).ConfigureAwait(true);
+
+        Assert.Equal(1, summary.Rejected);
+        Assert.Equal(0, summary.Skipped);
+        Assert.Equal(3, summary.Removed);
+    }
+
+    [Fact]
+    public void RemoveAllDropsEveryOwnedItem()
+    {
+        using var library = new TempLibrary();
+        var album = AlbumOnDisk(library, Samples.Simple);
+        var store = Store();
+        var image = store.Read(album.Path).Image!;
+        var existing = image.Boundaries.Select(b => CueItemFactory.Build(image, b, album)).ToList();
+
+        Assert.Equal(3, Reconcile(album, existing, store).RemoveAll(CancellationToken.None));
+        Assert.Equal(3, _deleted.Count);
+    }
+
+    [Fact]
+    public async Task ItemsThePluginDoesNotOwnAreNeverTouched()
+    {
+        using var library = new TempLibrary();
+        var album = AlbumOnDisk(library, Samples.Simple);
+        var foreign = new Audio { Id = Guid.NewGuid(), Name = "A real file", Path = "/music/real.flac" };
+
+        System.IO.File.Delete(library.PathOf("Album/album.cue"));
+
+        var summary = await Reconcile(album, [foreign], Store()).RunAsync(null, CancellationToken.None).ConfigureAwait(true);
+
+        Assert.Equal(0, summary.Removed);
+        Assert.Empty(_deleted);
+    }
+
+    private static CueSheetStore Store() => new(NullLogger<CueSheetStore>.Instance);
+
+    private static MusicAlbum AlbumOnDisk(TempLibrary library, string sheet)
+    {
+        library.Write("Album/album.cue", sheet);
+        library.WriteBytes("Album/album.flac", new FlacBuilder { Frames = 3000, WithSeekTable = true }.Build());
+        return new MusicAlbum { Id = Guid.NewGuid(), Name = "Album", Path = library.PathOf("Album") };
+    }
+
+    private CueReconciler Reconcile(MusicAlbum album, IReadOnlyList<Audio> owned, CueSheetStore store)
+    {
+        _library
+            .Setup(m => m.GetItemList(It.IsAny<InternalItemsQuery>()))
+            .Returns((InternalItemsQuery query) => query.ParentId == Guid.Empty
+                ? (IReadOnlyList<BaseItem>)new BaseItem[] { album }
+                : owned);
+
+        return new CueReconciler(_library.Object, _streams.Object, store, NullLogger<CueReconciler>.Instance);
+    }
+}

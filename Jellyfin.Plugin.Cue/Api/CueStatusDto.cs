@@ -29,4 +29,9 @@ public class CueStatusDto
     /// Gets or sets the number of albums whose sheet was rejected.
     /// </summary>
     public int Rejected { get; set; }
+
+    /// <summary>
+    /// Gets or sets the number of albums left untouched because their folder could not be read.
+    /// </summary>
+    public int Skipped { get; set; }
 }

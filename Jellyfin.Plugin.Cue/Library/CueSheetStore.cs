@@ -11,9 +11,9 @@ namespace Jellyfin.Plugin.Cue.Library;
 /// <summary>
 /// Parses and caches the cue sheets of single-file albums.
 /// </summary>
-public sealed class CueSheetStore
+public class CueSheetStore
 {
-    private readonly ConcurrentDictionary<string, (string Stamp, CueAlbumImage? Image, string? Error)> _cache =
+    private readonly ConcurrentDictionary<string, (string Stamp, CueAlbumResult Result)> _cache =
         new(StringComparer.Ordinal);
 
     private readonly ILogger<CueSheetStore> _logger;
@@ -38,44 +38,65 @@ public sealed class CueSheetStore
     /// <param name="directory">The album folder.</param>
     /// <returns>The reason, or null.</returns>
     public string? ErrorFor(string directory) =>
-        directory is not null && _cache.TryGetValue(directory, out var entry) ? entry.Error : null;
+        directory is not null && _cache.TryGetValue(directory, out var entry) ? entry.Result.Error : null;
 
     /// <summary>
     /// Reads the single-file album of a folder.
     /// </summary>
     /// <param name="directory">The album folder.</param>
     /// <returns>The resolved album, or null when the folder holds no usable single-file album.</returns>
-    public CueAlbumImage? Get(string directory)
+    public CueAlbumImage? Get(string directory) => Read(directory).Image;
+
+    /// <summary>
+    /// Reads the single-file album of a folder, saying why it produced nothing.
+    /// </summary>
+    /// <param name="directory">The album folder.</param>
+    /// <returns>The outcome. A read failure is reported as such and is never cached.</returns>
+    public virtual CueAlbumResult Read(string directory)
     {
         if (string.IsNullOrEmpty(directory))
         {
-            return null;
+            return CueAlbumResult.NotAnAlbum;
         }
 
-        var match = CueDirectory.Match(directory);
-        if (match is null)
+        var scan = CueDirectory.Scan(directory);
+        if (scan.Unreadable)
+        {
+            _logger.LogWarning("Folder {Path} could not be listed", directory);
+            return CueAlbumResult.FromReadFailure("The folder could not be listed.");
+        }
+
+        if (!scan.IsAlbum)
         {
             _cache.TryRemove(directory, out _);
-            return null;
+            return CueAlbumResult.NotAnAlbum;
         }
 
-        var stamp = Stamp(match.Value.Cue, match.Value.Audio);
+        var cuePath = scan.Cue!;
+        var audioPath = scan.Audio!;
+        var stamp = Stamp(cuePath, audioPath);
         if (_cache.TryGetValue(directory, out var cached) && string.Equals(cached.Stamp, stamp, StringComparison.Ordinal))
         {
-            return cached.Image;
+            return cached.Result;
         }
 
-        var (image, error) = Build(match.Value.Cue, match.Value.Audio);
-        _cache[directory] = (stamp, image, error);
-        if (error is not null)
+        var result = Build(cuePath, audioPath);
+        if (result.Unreadable)
         {
-            _logger.LogWarning("Cue sheet {Path} was not used: {Reason}", match.Value.Cue, error);
+            _logger.LogWarning("Cue album {Path} could not be read: {Reason}", directory, result.Error);
+            return result;
         }
 
-        return image;
+        _cache[directory] = (stamp, result);
+        if (result.Error is not null)
+        {
+            _logger.LogWarning("Cue sheet {Path} was not used: {Reason}", cuePath, result.Error);
+        }
+
+        return result;
     }
 
-    private (CueAlbumImage? Image, string? Error) Build(string cuePath, string audioPath)
+    private CueAlbumResult Build(string cuePath, string audioPath)
     {
         try
         {
@@ -83,19 +104,19 @@ public sealed class CueSheetStore
             var metadata = FlacReader.Read(audio);
             if (metadata is null)
             {
-                return (null, "The audio file is not a readable FLAC file.");
+                return CueAlbumResult.FromRejection("The audio file is not a readable FLAC file.");
             }
 
             var streamInfo = metadata.StreamInfo;
             if (streamInfo.SampleRate <= 0)
             {
-                return (null, "The audio file declares no sample rate.");
+                return CueAlbumResult.FromRejection("The audio file declares no sample rate.");
             }
 
             var totalSamples = streamInfo.TotalSamples;
             if (totalSamples <= 0)
             {
-                return (null, "The audio file declares no sample count.");
+                return CueAlbumResult.FromRejection("The audio file declares no sample count.");
             }
 
             var config = Plugin.CurrentConfiguration;
@@ -118,19 +139,20 @@ public sealed class CueSheetStore
 
             if (!result.Success)
             {
-                return (null, result.Error);
+                return CueAlbumResult.FromRejection(result.Error);
             }
 
             _logger.LogDebug("Read {Path} as {Encoding}", cuePath, encoding);
 
             var boundaries = CueTimeline.Resolve(result.Sheet, streamInfo.SampleRate, totalSamples, config.PregapPolicy);
             return boundaries.Count == 0
-                ? (null, "The sheet resolved to no playable track.")
-                : (new CueAlbumImage(sheetPath, audioPath, result.Sheet, metadata, boundaries, hash, result.Warnings), null);
+                ? CueAlbumResult.FromRejection("The sheet resolved to no playable track.")
+                : CueAlbumResult.FromImage(
+                    new CueAlbumImage(sheetPath, audioPath, result.Sheet, metadata, boundaries, hash, result.Warnings));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
-            return (null, ex.Message);
+            return CueAlbumResult.FromReadFailure(ex.Message);
         }
     }
 

@@ -16,14 +16,19 @@ being seeded, so splitting it would double the storage.
 - Parses the sidecar `.cue`, falling back to the `CUESHEET` Vorbis comment of the FLAC.
 - Resolves every track to an exact sample range, taking the last track's end from the FLAC
   `STREAMINFO` total-sample count.
-- Hides the image file from the library. The folder still resolves as an album, because
-  `.cue` counts as an audio extension for album detection.
+- Hides the image file from the library, but only where it will be replaced: a direct child of a
+  folder Jellyfin resolved as a `MusicAlbum`, whose sheet parsed into usable boundaries. Anything
+  the plugin cannot replace — a disc subfolder, a non-music library, a folder that could not be
+  read, a sheet the parser rejects — keeps its audio file and its one long track. The folder still
+  resolves as an album, because `.cue` counts as an audio extension for album detection.
 - Creates one `Audio` item per track under the album, with a deterministic id derived from
   the audio file path and the track number, so ids and play counts survive rescans.
 - Serves each track from a plugin endpoint as `fLaC` magic + a patched `STREAMINFO` + a
   verbatim byte copy of the frames in range. FLAC frames are independent, so this needs no
   decoding and supports HTTP range requests, which means seeking inside a track works.
-- Removes its own items when the cue sheet, the audio file, or the album goes away.
+- Removes its own items when the cue sheet, the audio file, or the album goes away. A folder that
+  could not be read is skipped whole — nothing is removed, so an I/O error never costs play counts
+  or favourites.
 
 ## Requirements
 
@@ -48,6 +53,9 @@ being seeded, so splitting it would double the storage.
   gate on the item having a file path.
 - **Multi-file cue sheets are rejected**, not half-supported. A sheet with two `FILE` directives
   is a playlist over already-split files or a multi-disc image; neither is this plugin's job.
+- **Multi-disc sets with a cue per disc subfolder are left alone.** Jellyfin resolves the parent
+  as the `MusicAlbum` and each `CD1`/`CD2` as a plain folder, which the reconciler never visits,
+  so each disc keeps its one long track rather than losing its audio to nothing.
 - Orphan cleanup is entirely the plugin's job: the property that lets these items survive a
   rescan (no file path) is the same property that stops Jellyfin ever reaping them. The
   configuration page has a **Remove all cue tracks** button for when that goes wrong.

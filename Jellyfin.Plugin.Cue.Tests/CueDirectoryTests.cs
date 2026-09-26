@@ -1,6 +1,6 @@
+using System;
+using System.IO;
 using Jellyfin.Plugin.Cue.Library;
-using Jellyfin.Plugin.Cue.Resolvers;
-using MediaBrowser.Model.IO;
 using Xunit;
 
 namespace Jellyfin.Plugin.Cue.Tests;
@@ -35,43 +35,55 @@ public sealed class CueDirectoryTests
     }
 
     [Fact]
-    public void TheIgnoreRuleHidesTheImageFileOfASingleFileAlbum()
+    public void ScanningAnAlbumFolderFindsBothFiles()
     {
         using var library = new TempLibrary();
         library.Write("Album/album.cue", Samples.Simple);
-        var flac = library.WriteBytes("Album/album.flac", new FlacBuilder { Frames = 4 }.Build());
+        library.WriteBytes("Album/album.flac", new FlacBuilder { Frames = 4 }.Build());
 
-        var rule = new CueImageFileIgnoreRule();
+        var scan = CueDirectory.Scan(library.PathOf("Album"));
 
-        Assert.True(rule.ShouldIgnore(new FileSystemMetadata { FullName = flac, IsDirectory = false }, null));
-        Assert.False(rule.ShouldIgnore(
-            new FileSystemMetadata { FullName = library.PathOf("Album/album.cue"), IsDirectory = false },
-            null));
+        Assert.True(scan.IsAlbum);
+        Assert.False(scan.Unreadable);
+        Assert.Equal(library.PathOf("Album/album.flac"), scan.Audio);
     }
 
     [Fact]
-    public void TheIgnoreRuleLeavesOrdinaryAlbumsAlone()
+    public void AMissingFolderIsNotAnAlbumAndIsNotAReadFailure()
     {
         using var library = new TempLibrary();
-        var first = library.WriteBytes("Album/01.flac", new FlacBuilder { Frames = 2 }.Build());
-        library.WriteBytes("Album/02.flac", new FlacBuilder { Frames = 2 }.Build());
 
-        var rule = new CueImageFileIgnoreRule();
+        var scan = CueDirectory.Scan(library.PathOf("Missing"));
 
-        Assert.False(rule.ShouldIgnore(new FileSystemMetadata { FullName = first, IsDirectory = false }, null));
+        Assert.False(scan.IsAlbum);
+        Assert.False(scan.Unreadable);
+        Assert.False(CueDirectory.Scan(string.Empty).Unreadable);
     }
 
     [Fact]
-    public void TheIgnoreRuleNeverHidesDirectories()
+    public void AFolderThatCannotBeListedIsReportedAsUnreadable()
     {
+        if (Environment.IsPrivilegedProcess || OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         using var library = new TempLibrary();
         library.Write("Album/album.cue", Samples.Simple);
-        library.WriteBytes("Album/album.flac", new FlacBuilder { Frames = 2 }.Build());
+        library.WriteBytes("Album/album.flac", new FlacBuilder { Frames = 4 }.Build());
+        var directory = library.PathOf("Album");
 
-        var rule = new CueImageFileIgnoreRule();
+        File.SetUnixFileMode(directory, UnixFileMode.None);
+        try
+        {
+            var scan = CueDirectory.Scan(directory);
 
-        Assert.False(rule.ShouldIgnore(
-            new FileSystemMetadata { FullName = library.PathOf("Album"), IsDirectory = true },
-            null));
+            Assert.True(scan.Unreadable);
+            Assert.False(scan.IsAlbum);
+        }
+        finally
+        {
+            File.SetUnixFileMode(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
     }
 }

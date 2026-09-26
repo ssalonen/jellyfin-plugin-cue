@@ -117,7 +117,8 @@
                     page.querySelector('#cueResult').innerHTML =
                         '<p>' + esc(status.Albums) + ' albums, ' + esc(status.Created) + ' created, ' +
                         esc(status.Updated) + ' updated, ' + esc(status.Removed) + ' removed, ' +
-                        esc(status.Rejected) + ' sheets rejected.</p>';
+                        esc(status.Rejected) + ' sheets rejected, ' +
+                        esc(status.Skipped) + ' folders unreadable.</p>';
                 }
 
                 function post(path) {
