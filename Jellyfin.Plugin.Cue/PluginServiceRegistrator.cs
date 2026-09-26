@@ -1,5 +1,6 @@
 using System;
 using Jellyfin.Plugin.Cue.Cue;
+using Jellyfin.Plugin.Cue.Flac;
 using Jellyfin.Plugin.Cue.Library;
 using Jellyfin.Plugin.Cue.Playback;
 using MediaBrowser.Controller;
@@ -21,6 +22,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         CueTextReader.RegisterCodePages();
 
         serviceCollection.AddSingleton<CueSheetStore>();
+        serviceCollection.AddSingleton<FlacSliceLayoutCache>();
         serviceCollection.AddSingleton<SliceTokenSigner>();
         serviceCollection.AddSingleton<CueReconciler>();
     }

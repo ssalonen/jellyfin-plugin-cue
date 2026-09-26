@@ -10,8 +10,14 @@ namespace Jellyfin.Plugin.Cue.Flac;
 /// <param name="SampleRate">The sample rate the frame declares, or zero when it defers to STREAMINFO.</param>
 /// <param name="VariableBlockSize">Whether the coded number is a sample number instead of a frame number.</param>
 /// <param name="CodedNumber">The frame number or the sample number, as the blocking strategy decides.</param>
-public readonly record struct FlacFrameHeader(int Length, int BlockSize, int SampleRate, bool VariableBlockSize, long CodedNumber)
+/// <param name="NumberLength">The length in bytes of the coded number.</param>
+public readonly record struct FlacFrameHeader(int Length, int BlockSize, int SampleRate, bool VariableBlockSize, long CodedNumber, int NumberLength)
 {
+    /// <summary>
+    /// The longest a frame header can be, in bytes.
+    /// </summary>
+    public const int MaxLength = 16;
+
     private static readonly int[] _blockSizes = [0, 192, 576, 1152, 2304, 4608, 0, 0, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768];
 
     private static readonly int[] _sampleRates = [0, 88200, 176400, 192000, 8000, 16000, 22050, 24000, 32000, 44100, 48000, 96000, 0, 0, 0, -1];
@@ -51,6 +57,8 @@ public readonly record struct FlacFrameHeader(int Length, int BlockSize, int Sam
         {
             return false;
         }
+
+        var numberLength = position - 4;
 
         var blockSize = _blockSizes[blockSizeBits];
         if (blockSizeBits == 6)
@@ -107,8 +115,72 @@ public readonly record struct FlacFrameHeader(int Length, int BlockSize, int Sam
         }
 
         position += 1;
-        header = new FlacFrameHeader(position, blockSize, sampleRate, variable, codedNumber);
+        header = new FlacFrameHeader(position, blockSize, sampleRate, variable, codedNumber, numberLength);
         return true;
+    }
+
+    /// <summary>
+    /// Writes this header again with a different frame or sample number.
+    /// </summary>
+    /// <param name="original">The header bytes this instance was parsed from.</param>
+    /// <param name="number">The frame number or sample number to write.</param>
+    /// <param name="destination">Where the new header goes, at least <see cref="MaxLength"/> bytes.</param>
+    /// <returns>The length of the new header in bytes.</returns>
+    public int Renumber(ReadOnlySpan<byte> original, long number, Span<byte> destination)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(number);
+
+        var tail = Length - 4 - NumberLength - 1;
+        var numberLength = CodedNumberLength(number);
+        var length = 4 + numberLength + tail + 1;
+        if (original.Length < Length || destination.Length < length)
+        {
+            throw new ArgumentException("The header does not fit.", nameof(destination));
+        }
+
+        original[..4].CopyTo(destination);
+        WriteCodedNumber(number, destination.Slice(4, numberLength));
+        original.Slice(4 + NumberLength, tail).CopyTo(destination.Slice(4 + numberLength, tail));
+        destination[length - 1] = Crc8(destination[..(length - 1)]);
+        return length;
+    }
+
+    /// <summary>
+    /// Works out how many bytes a frame or sample number is coded in.
+    /// </summary>
+    /// <param name="value">The number to code.</param>
+    /// <returns>The length in bytes.</returns>
+    public static int CodedNumberLength(long value)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(value);
+
+        for (var length = 1; length < 7; length++)
+        {
+            if (value < (1L << (length == 1 ? 7 : (5 * length) + 1)))
+            {
+                return length;
+            }
+        }
+
+        return 7;
+    }
+
+    private static void WriteCodedNumber(long value, Span<byte> destination)
+    {
+        if (destination.Length == 1)
+        {
+            destination[0] = (byte)value;
+            return;
+        }
+
+        for (var i = destination.Length - 1; i > 0; i--)
+        {
+            destination[i] = (byte)(0x80 | (value & 0x3F));
+            value >>= 6;
+        }
+
+        var prefix = (0xFF << (8 - destination.Length)) & 0xFF;
+        destination[0] = (byte)(prefix | (int)value);
     }
 
     /// <summary>

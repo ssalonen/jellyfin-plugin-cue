@@ -126,13 +126,16 @@ internal sealed class FlacBuilder
         header.AddRange(CodedNumber(number));
         header.Add(FlacFrameHeader.Crc8([.. header]));
 
-        var frame = new byte[header.Count + PayloadLength];
+        var frame = new byte[header.Count + PayloadLength + 2];
         header.CopyTo(frame);
         for (var i = 0; i < PayloadLength; i++)
         {
             frame[header.Count + i] = (byte)(0x11 + ((number + i) % 0x40));
         }
 
+        var crc = FlacCrc16.Compute(frame.AsSpan(0, header.Count + PayloadLength));
+        frame[^2] = (byte)(crc >> 8);
+        frame[^1] = (byte)(crc & 0xFF);
         return frame;
     }
 

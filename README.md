@@ -24,8 +24,12 @@ being seeded, so splitting it would double the storage.
 - Creates one `Audio` item per track under the album, with a deterministic id derived from
   the audio file path and the track number, so ids and play counts survive rescans.
 - Serves each track from a plugin endpoint as `fLaC` magic + a patched `STREAMINFO` + a
-  verbatim byte copy of the frames in range. FLAC frames are independent, so this needs no
-  decoding and supports HTTP range requests, which means seeking inside a track works.
+  copy of the frames in range. FLAC frames are independent, so this needs no decoding.
+- Renumbers those frames from zero. A frame header carries its position in the file it was
+  encoded into and a player reads that as the playback position, so frames from the middle of an
+  album must be renumbered or the track reports the album's clock and seeking runs off the end.
+  Renumbering moves the coded number between length classes, so the plugin keeps a map of where
+  each frame lands and answers HTTP range requests through it. Seeking inside a track works.
 - Removes its own items when the cue sheet, the audio file, or the album goes away. A folder that
   could not be read is skipped whole — nothing is removed, so an I/O error never costs play counts
   or favourites.

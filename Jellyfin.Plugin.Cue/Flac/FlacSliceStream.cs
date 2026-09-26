@@ -10,6 +10,7 @@ public sealed class FlacSliceStream : Stream
 {
     private readonly byte[] _header;
     private readonly Stream _source;
+    private readonly FlacSliceLayout? _layout;
     private readonly long _sourceStart;
     private readonly long _sourceLength;
     private long _position;
@@ -20,15 +21,17 @@ public sealed class FlacSliceStream : Stream
     /// <param name="header">The header to serve first.</param>
     /// <param name="source">A readable, seekable stream over the file.</param>
     /// <param name="plan">The byte range of the file to serve.</param>
-    public FlacSliceStream(byte[] header, Stream source, FlacSlicePlan plan)
+    /// <param name="layout">The renumbered frames, or null to copy the bytes as they are.</param>
+    public FlacSliceStream(byte[] header, Stream source, FlacSlicePlan plan, FlacSliceLayout? layout = null)
     {
         ArgumentNullException.ThrowIfNull(header);
         ArgumentNullException.ThrowIfNull(source);
 
         _header = header;
         _source = source;
+        _layout = layout;
         _sourceStart = plan.StartOffset;
-        _sourceLength = plan.ByteCount;
+        _sourceLength = layout?.Length ?? plan.ByteCount;
     }
 
     /// <inheritdoc />
@@ -85,8 +88,17 @@ public sealed class FlacSliceStream : Stream
             return 0;
         }
 
-        _source.Seek(_sourceStart + bodyPosition, SeekOrigin.Begin);
-        var read = _source.Read(buffer[..available]);
+        int read;
+        if (_layout is null)
+        {
+            _source.Seek(_sourceStart + bodyPosition, SeekOrigin.Begin);
+            read = _source.Read(buffer[..available]);
+        }
+        else
+        {
+            read = _layout.Read(_source, bodyPosition, buffer[..available]);
+        }
+
         _position += read;
         return read;
     }

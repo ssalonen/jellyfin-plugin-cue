@@ -17,14 +17,17 @@ namespace Jellyfin.Plugin.Cue.Api;
 public class CueSliceController : ControllerBase
 {
     private readonly SliceTokenSigner _signer;
+    private readonly FlacSliceLayoutCache _layouts;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="CueSliceController"/> class.
     /// </summary>
     /// <param name="signer">The token signer.</param>
-    public CueSliceController(SliceTokenSigner signer)
+    /// <param name="layouts">The cache of renumbered frame maps.</param>
+    public CueSliceController(SliceTokenSigner signer, FlacSliceLayoutCache layouts)
     {
         _signer = signer;
+        _layouts = layouts;
     }
 
     /// <summary>
@@ -74,8 +77,9 @@ public class CueSliceController : ControllerBase
                 slice.EndSample,
                 Plugin.CurrentConfiguration.SliceMode);
 
+            var layout = plan.StartSample == 0 ? null : _layouts.Get(slice.AudioPath, file, plan);
             var header = FlacSlicer.BuildHeader(metadata.StreamInfo, plan.SampleCount);
-            return File(new FlacSliceStream(header, file, plan), "audio/flac", enableRangeProcessing: true);
+            return File(new FlacSliceStream(header, file, plan, layout), "audio/flac", enableRangeProcessing: true);
         }
         catch (Exception)
         {
