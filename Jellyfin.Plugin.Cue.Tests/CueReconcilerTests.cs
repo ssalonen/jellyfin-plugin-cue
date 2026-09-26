@@ -172,7 +172,7 @@ public sealed class CueReconcilerTests
     }
 
     [Fact]
-    public void RemoveAllDropsEveryOwnedItem()
+    public async Task RemoveAllDropsEveryOwnedItem()
     {
         using var library = new TempLibrary();
         var album = AlbumOnDisk(library, Samples.Simple);
@@ -180,8 +180,104 @@ public sealed class CueReconcilerTests
         var image = store.Read(album.Path).Image!;
         var existing = image.Boundaries.Select(b => CueItemFactory.Build(image, b, album)).ToList();
 
-        Assert.Equal(3, Reconcile(album, existing, store).RemoveAll(CancellationToken.None));
+        var summary = await Reconcile(album, existing, store).RemoveAllAsync(CancellationToken.None).ConfigureAwait(true);
+
+        Assert.Equal(3, summary.Removed);
+        Assert.Equal(0, summary.Failed);
         Assert.Equal(3, _deleted.Count);
+    }
+
+    [Fact]
+    public async Task RemoveAllKeepsGoingWhenOneItemRefusesToGo()
+    {
+        using var library = new TempLibrary();
+        var album = AlbumOnDisk(library, Samples.Simple);
+        var store = Store();
+        var image = store.Read(album.Path).Image!;
+        var existing = image.Boundaries.Select(b => CueItemFactory.Build(image, b, album)).ToList();
+        var reconciler = Reconcile(album, existing, store);
+
+        _library
+            .Setup(m => m.DeleteItem(It.IsAny<BaseItem>(), It.IsAny<DeleteOptions>(), It.IsAny<BaseItem>(), It.IsAny<bool>()))
+            .Callback((BaseItem item, DeleteOptions options, BaseItem parent, bool notify) =>
+            {
+                if (item.IndexNumber == 2)
+                {
+                    throw new InvalidOperationException("database is locked");
+                }
+
+                _deleted.Add(item);
+            });
+
+        var summary = await reconciler.RemoveAllAsync(CancellationToken.None).ConfigureAwait(true);
+
+        Assert.Equal(2, summary.Removed);
+        Assert.Equal(1, summary.Failed);
+        Assert.Equal(2, _deleted.Count);
+    }
+
+    [Fact]
+    public async Task AnAlbumWhoseFirstWriteIsRefusedIsRetried()
+    {
+        using var library = new TempLibrary();
+        var album = AlbumOnDisk(library, Samples.Simple);
+        var reconciler = Reconcile(album, [], Store());
+        var calls = 0;
+
+        _library
+            .Setup(m => m.CreateItems(It.IsAny<IReadOnlyList<BaseItem>>(), It.IsAny<BaseItem>(), It.IsAny<CancellationToken>()))
+            .Callback((IReadOnlyList<BaseItem> items, BaseItem parent, CancellationToken token) =>
+            {
+                calls++;
+                if (calls == 1)
+                {
+                    throw new InvalidOperationException("database is locked");
+                }
+
+                _created.AddRange(items);
+            });
+
+        var summary = await reconciler.RunAsync(null, CancellationToken.None).ConfigureAwait(true);
+
+        Assert.Equal(0, summary.Failed);
+        Assert.Equal(1, summary.Albums);
+        Assert.Equal(3, summary.Created);
+        Assert.Equal(3, _created.Count);
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
+    public async Task AnAlbumThatKeepsFailingIsCountedAndTheRestOfThePassStillRuns()
+    {
+        using var library = new TempLibrary();
+        var bad = AlbumOnDisk(library, Samples.Simple, "Bad");
+        var good = AlbumOnDisk(library, Samples.Simple, "Good");
+
+        _library
+            .Setup(m => m.GetItemList(It.IsAny<InternalItemsQuery>()))
+            .Returns((InternalItemsQuery query) => query.ParentId == Guid.Empty
+                ? (IReadOnlyList<BaseItem>)new BaseItem[] { bad, good }
+                : []);
+
+        _library
+            .Setup(m => m.CreateItems(It.IsAny<IReadOnlyList<BaseItem>>(), It.IsAny<BaseItem>(), It.IsAny<CancellationToken>()))
+            .Callback((IReadOnlyList<BaseItem> items, BaseItem parent, CancellationToken token) =>
+            {
+                if (parent.Id == bad.Id)
+                {
+                    throw new InvalidOperationException("database is locked");
+                }
+
+                _created.AddRange(items);
+            });
+
+        var reconciler = new CueReconciler(_library.Object, _streams.Object, Store(), NullLogger<CueReconciler>.Instance);
+        var summary = await reconciler.RunAsync(null, CancellationToken.None).ConfigureAwait(true);
+
+        Assert.Equal(1, summary.Failed);
+        Assert.Equal(1, summary.Albums);
+        Assert.Equal(3, summary.Created);
+        Assert.Equal(3, _created.Count);
     }
 
     [Fact]
@@ -236,11 +332,11 @@ public sealed class CueReconcilerTests
 
     private static CueSheetStore Store() => new(NullLogger<CueSheetStore>.Instance);
 
-    private static MusicAlbum AlbumOnDisk(TempLibrary library, string sheet)
+    private static MusicAlbum AlbumOnDisk(TempLibrary library, string sheet, string folder = "Album")
     {
-        library.Write("Album/album.cue", sheet);
-        library.WriteBytes("Album/album.flac", new FlacBuilder { Frames = 3000, WithSeekTable = true }.Build());
-        return new MusicAlbum { Id = Guid.NewGuid(), Name = "Album", Path = library.PathOf("Album") };
+        library.Write(folder + "/album.cue", sheet);
+        library.WriteBytes(folder + "/album.flac", new FlacBuilder { Frames = 3000, WithSeekTable = true }.Build());
+        return new MusicAlbum { Id = Guid.NewGuid(), Name = folder, Path = library.PathOf(folder) };
     }
 
     private CueReconciler Reconcile(MusicAlbum album, IReadOnlyList<Audio> owned, CueSheetStore store)

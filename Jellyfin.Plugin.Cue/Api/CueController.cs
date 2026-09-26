@@ -43,16 +43,7 @@ public class CueController : ControllerBase
     public async Task<ActionResult<CueStatusDto>> Rebuild(CancellationToken cancellationToken)
     {
         _store.Clear();
-        var summary = await _reconciler.RunAsync(null, cancellationToken).ConfigureAwait(false);
-        return new CueStatusDto
-        {
-            Albums = summary.Albums,
-            Created = summary.Created,
-            Updated = summary.Updated,
-            Removed = summary.Removed,
-            Rejected = summary.Rejected,
-            Skipped = summary.Skipped
-        };
+        return Status(await _reconciler.RunAsync(null, cancellationToken).ConfigureAwait(false));
     }
 
     /// <summary>
@@ -63,6 +54,17 @@ public class CueController : ControllerBase
     /// <returns>How many items were removed.</returns>
     [HttpPost("RemoveAll")]
     [ProducesResponseType(StatusCodes.Status200OK)]
-    public ActionResult<CueStatusDto> RemoveAll(CancellationToken cancellationToken) =>
-        new CueStatusDto { Removed = _reconciler.RemoveAll(cancellationToken) };
+    public async Task<ActionResult<CueStatusDto>> RemoveAll(CancellationToken cancellationToken) =>
+        Status(await _reconciler.RemoveAllAsync(cancellationToken).ConfigureAwait(false));
+
+    private static CueStatusDto Status(CueReconcileSummary summary) => new()
+    {
+        Albums = summary.Albums,
+        Created = summary.Created,
+        Updated = summary.Updated,
+        Removed = summary.Removed,
+        Rejected = summary.Rejected,
+        Skipped = summary.Skipped,
+        Failed = summary.Failed
+    };
 }

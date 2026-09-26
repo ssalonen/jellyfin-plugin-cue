@@ -17,7 +17,7 @@ public static class CueItemFactory
     /// </summary>
     /// <param name="image">The resolved album.</param>
     /// <param name="boundary">The sample range of the track.</param>
-    /// <param name="album">The album the track belongs to.</param>
+    /// <param name="album">The album the track belongs to, whose name, year, album artists and genres win over the sheet's.</param>
     /// <returns>A track item that carries no path.</returns>
     public static Audio Build(CueAlbumImage image, CueTrackBoundary boundary, MusicAlbum? album)
     {
@@ -40,11 +40,11 @@ public static class CueItemFactory
             ParentIndexNumber = image.Sheet.DiscNumber,
             RunTimeTicks = image.SamplesToTicks(boundary.SampleCount),
             Container = "flac",
-            Album = image.Sheet.Title ?? album?.Name,
-            ProductionYear = image.Sheet.Year,
+            Album = album?.Name ?? image.Sheet.Title,
+            ProductionYear = album?.ProductionYear ?? image.Sheet.Year,
             Artists = performer is null ? [] : [performer],
-            AlbumArtists = albumArtist is null ? [] : [albumArtist],
-            Genres = image.Sheet.Genre is null ? [] : [image.Sheet.Genre]
+            AlbumArtists = Prefer(album?.AlbumArtists, albumArtist),
+            Genres = Prefer(album?.Genres, image.Sheet.Genre)
         };
 
         if (album is not null)
@@ -58,6 +58,16 @@ public static class CueItemFactory
         }
 
         return audio;
+    }
+
+    private static string[] Prefer(IReadOnlyList<string>? album, string? sheet)
+    {
+        if (album is { Count: > 0 })
+        {
+            return [.. album];
+        }
+
+        return sheet is null ? [] : [sheet];
     }
 
     /// <summary>

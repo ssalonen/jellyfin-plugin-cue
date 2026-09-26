@@ -73,6 +73,42 @@ public sealed class CueItemFactoryTests
     }
 
     [Fact]
+    public void TheAlbumsOwnNamingBeatsTheSheets()
+    {
+        using var library = new TempLibrary();
+        var image = Image(library);
+        var album = new MediaBrowser.Controller.Entities.Audio.MusicAlbum
+        {
+            Id = Guid.NewGuid(),
+            Name = "The Dark Side of the Moon (1994 remaster)",
+            ProductionYear = 1994,
+            AlbumArtists = ["Pink Floyd feat. Clare Torry"],
+            Genres = ["Art Rock"]
+        };
+
+        var item = CueItemFactory.Build(image, image.Boundaries[1], album);
+
+        Assert.Equal("The Dark Side of the Moon (1994 remaster)", item.Album);
+        Assert.Equal(1994, item.ProductionYear);
+        Assert.Equal(["Pink Floyd feat. Clare Torry"], item.AlbumArtists);
+        Assert.Equal(["Art Rock"], item.Genres);
+        Assert.Equal(["Pink Floyd"], item.Artists);
+    }
+
+    [Fact]
+    public void AnAlbumThatCarriesNoNamingLeavesTheSheetsInPlace()
+    {
+        using var library = new TempLibrary();
+        var image = Image(library);
+        var album = new MediaBrowser.Controller.Entities.Audio.MusicAlbum { Id = Guid.NewGuid(), Name = "Album" };
+
+        var item = CueItemFactory.Build(image, image.Boundaries[1], album);
+
+        Assert.Equal(["Pink Floyd"], item.AlbumArtists);
+        Assert.Equal(["Progressive Rock"], item.Genres);
+    }
+
+    [Fact]
     public void ATrackItemCarriesTheSliceAsProviderIds()
     {
         using var library = new TempLibrary();

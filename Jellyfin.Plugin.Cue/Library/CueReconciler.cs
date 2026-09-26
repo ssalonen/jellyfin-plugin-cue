@@ -19,6 +19,8 @@ namespace Jellyfin.Plugin.Cue.Library;
 /// </summary>
 public sealed class CueReconciler
 {
+    private const int Attempts = 3;
+
     private readonly ILibraryManager _libraryManager;
     private readonly IMediaStreamRepository _mediaStreamRepository;
     private readonly CueSheetStore _store;
@@ -61,19 +63,20 @@ public sealed class CueReconciler
         foreach (var album in albums)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            await ReconcileAsync(album, summary, cancellationToken).ConfigureAwait(false);
+            await ReconcileWithRetryAsync(album, summary, cancellationToken).ConfigureAwait(false);
             done++;
             progress?.Report(albums.Count == 0 ? 100 : 100.0 * done / albums.Count);
         }
 
         _logger.LogInformation(
-            "Cue sheets: {Albums} albums, {Created} tracks created, {Updated} updated, {Removed} removed, {Rejected} sheets rejected, {Skipped} folders unreadable",
+            "Cue sheets: {Albums} albums, {Created} tracks created, {Updated} updated, {Removed} removed, {Rejected} sheets rejected, {Skipped} folders unreadable, {Failed} albums failed",
             summary.Albums,
             summary.Created,
             summary.Updated,
             summary.Removed,
             summary.Rejected,
-            summary.Skipped);
+            summary.Skipped,
+            summary.Failed);
 
         return summary;
     }
@@ -82,10 +85,10 @@ public sealed class CueReconciler
     /// Removes every item the plugin owns.
     /// </summary>
     /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>The number of items removed.</returns>
-    public int RemoveAll(CancellationToken cancellationToken)
+    /// <returns>How many items went away, and how many refused to.</returns>
+    public async Task<CueReconcileSummary> RemoveAllAsync(CancellationToken cancellationToken)
     {
-        var removed = 0;
+        var summary = new CueReconcileSummary();
         var albums = _libraryManager
             .GetItemList(new InternalItemsQuery { IncludeItemTypes = [BaseItemKind.MusicAlbum], Recursive = true })
             .OfType<MusicAlbum>()
@@ -103,14 +106,86 @@ public sealed class CueReconciler
             var parent = Canonical(album);
             foreach (var item in owned)
             {
-                Delete(item, parent);
-                removed++;
+                if (await TryDeleteAsync(item, parent, cancellationToken).ConfigureAwait(false))
+                {
+                    summary.Removed++;
+                }
+                else
+                {
+                    summary.Failed++;
+                }
             }
         }
 
         _store.Clear();
-        _logger.LogInformation("Cue sheets: removed {Count} plugin items", removed);
-        return removed;
+        _logger.LogInformation(
+            "Cue sheets: removed {Count} plugin items, {Failed} refused",
+            summary.Removed,
+            summary.Failed);
+        return summary;
+    }
+
+    private async Task ReconcileWithRetryAsync(MusicAlbum album, CueReconcileSummary summary, CancellationToken cancellationToken)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            var attempted = new CueReconcileSummary();
+            try
+            {
+                await ReconcileAsync(album, attempted, cancellationToken).ConfigureAwait(false);
+                summary.Add(attempted);
+                return;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                if (attempt >= Attempts)
+                {
+                    summary.Failed++;
+                    _logger.LogWarning(
+                        ex,
+                        "Cue album {Path} still failed after {Attempts} attempts, leaving it to the next pass",
+                        album.Path,
+                        Attempts);
+                    return;
+                }
+
+                await Task.Delay(TimeSpan.FromMilliseconds(250 * attempt), cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task<bool> TryDeleteAsync(BaseItem item, BaseItem parent, CancellationToken cancellationToken)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                Delete(item, parent);
+                return true;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                if (attempt >= Attempts)
+                {
+                    _logger.LogWarning(
+                        ex,
+                        "Cue track {Id} still refused to go after {Attempts} attempts",
+                        item.Id.ToString("N", CultureInfo.InvariantCulture),
+                        Attempts);
+                    return false;
+                }
+
+                await Task.Delay(TimeSpan.FromMilliseconds(250 * attempt), cancellationToken).ConfigureAwait(false);
+            }
+        }
     }
 
     private async Task ReconcileAsync(MusicAlbum album, CueReconcileSummary summary, CancellationToken cancellationToken)

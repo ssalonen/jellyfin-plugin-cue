@@ -34,4 +34,9 @@ public class CueStatusDto
     /// Gets or sets the number of albums left untouched because their folder could not be read.
     /// </summary>
     public int Skipped { get; set; }
+
+    /// <summary>
+    /// Gets or sets the number of albums the pass gave up on after the library refused its writes.
+    /// </summary>
+    public int Failed { get; set; }
 }
