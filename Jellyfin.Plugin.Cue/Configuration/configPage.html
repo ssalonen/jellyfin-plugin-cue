@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>CUE Sheets</title>
+</head>
+<body>
+    <div id="CueSheetsConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox,emby-select">
+        <style>
+            #CueSheetsConfigPage .cue-actions { display: flex; gap: 1em; flex-wrap: wrap; }
+            #CueSheetsConfigPage .cue-result { margin-top: 1em; }
+        </style>
+        <div data-role="content">
+            <div class="content-primary">
+                <h2 class="sectionTitle">CUE Sheets</h2>
+                <p class="fieldDescription">
+                    An album folder holding exactly one <code>.cue</code> and exactly one <code>.flac</code> is shown as
+                    individual tracks. The audio file is never split or copied: each track is served as a byte range of
+                    the original file.
+                </p>
+
+                <form id="CueSheetsConfigForm">
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label">
+                            <input id="Enabled" type="checkbox" is="emby-checkbox" />
+                            <span>Enabled</span>
+                        </label>
+                        <div class="fieldDescription checkboxFieldDescription">Turning this off leaves existing track items in place; use <b>Remove all cue tracks</b> to clear them.</div>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label">
+                            <input id="HideImageFile" type="checkbox" is="emby-checkbox" />
+                            <span>Hide the image file</span>
+                        </label>
+                        <div class="fieldDescription checkboxFieldDescription">Keeps the one hour-long track out of the library. Takes effect on the next library scan.</div>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label">
+                            <input id="UseEmbeddedCueSheet" type="checkbox" is="emby-checkbox" />
+                            <span>Fall back to the embedded sheet</span>
+                        </label>
+                        <div class="fieldDescription checkboxFieldDescription">Reads the <code>CUESHEET</code> tag of the FLAC file when the sidecar sheet cannot be used.</div>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label">
+                            <input id="WriteMediaStreams" type="checkbox" is="emby-checkbox" />
+                            <span>Store a media stream per track</span>
+                        </label>
+                        <div class="fieldDescription checkboxFieldDescription">Makes the UI show codec, sample rate and bit depth before playback starts.</div>
+                    </div>
+
+                    <div class="selectContainer">
+                        <label class="selectLabel" for="PregapPolicy">Pregap</label>
+                        <select is="emby-select" id="PregapPolicy" class="emby-select-withcolor emby-select">
+                            <option value="0">Keep at the end of the previous track</option>
+                            <option value="1">Move to the start of the next track</option>
+                            <option value="2">Play in neither track</option>
+                        </select>
+                        <div class="fieldDescription">Where the audio between <code>INDEX 00</code> and <code>INDEX 01</code> goes.</div>
+                    </div>
+
+                    <div class="selectContainer">
+                        <label class="selectLabel" for="SliceMode">Frame boundaries</label>
+                        <select is="emby-select" id="SliceMode" class="emby-select-withcolor emby-select">
+                            <option value="0">Never lose audio (may leak a neighbour's frame)</option>
+                            <option value="1">Never leak a neighbour (may lose a frame)</option>
+                        </select>
+                        <div class="fieldDescription">FLAC frames are around 93&nbsp;ms; cue boundaries never land on one. The cut is rounded to a whole frame either way.</div>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="FallbackEncoding">Fallback encoding</label>
+                        <input id="FallbackEncoding" type="text" is="emby-input" />
+                        <div class="fieldDescription">Used when a sheet is not UTF-8 and detection is ambiguous, for example <code>windows-1250</code> or <code>shift_jis</code>.</div>
+                    </div>
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="ForceEncoding">Force encoding</label>
+                        <input id="ForceEncoding" type="text" is="emby-input" />
+                        <div class="fieldDescription">Skips detection entirely. Leave empty to detect.</div>
+                    </div>
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="TokenLifetimeMinutes">Slice URL lifetime (minutes)</label>
+                        <input id="TokenLifetimeMinutes" type="number" min="1" is="emby-input" />
+                    </div>
+
+                    <div class="cue-actions">
+                        <button is="emby-button" type="submit" class="raised button-submit emby-button">
+                            <span>Save</span>
+                        </button>
+                        <button is="emby-button" type="button" id="cueRebuild" class="raised emby-button">
+                            <span>Rebuild cue tracks now</span>
+                        </button>
+                        <button is="emby-button" type="button" id="cueRemoveAll" class="raised emby-button">
+                            <span>Remove all cue tracks</span>
+                        </button>
+                    </div>
+                </form>
+
+                <div class="cue-result" id="cueResult"></div>
+            </div>
+        </div>
+        <script type="text/javascript">
+            (function () {
+                var pluginId = 'f12544fc-fe6d-4865-94c2-3dd95876adbc';
+                var page = document.querySelector('#CueSheetsConfigPage');
+                var boolFields = ['Enabled', 'HideImageFile', 'UseEmbeddedCueSheet', 'WriteMediaStreams'];
+                var textFields = ['FallbackEncoding', 'ForceEncoding'];
+                var numberFields = ['PregapPolicy', 'SliceMode', 'TokenLifetimeMinutes'];
+
+                function esc(value) {
+                    var div = document.createElement('div');
+                    div.textContent = value == null ? '' : String(value);
+                    return div.innerHTML;
+                }
+
+                function report(status) {
+                    page.querySelector('#cueResult').innerHTML =
+                        '<p>' + esc(status.Albums) + ' albums, ' + esc(status.Created) + ' created, ' +
+                        esc(status.Updated) + ' updated, ' + esc(status.Removed) + ' removed, ' +
+                        esc(status.Rejected) + ' sheets rejected.</p>';
+                }
+
+                function post(path) {
+                    Dashboard.showLoadingMsg();
+                    return ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('CueSheets/' + path), dataType: 'json' })
+                        .then(function (status) {
+                            Dashboard.hideLoadingMsg();
+                            report(status);
+                        }, function () {
+                            Dashboard.hideLoadingMsg();
+                            page.querySelector('#cueResult').innerHTML = '<p>The request failed.</p>';
+                        });
+                }
+
+                page.addEventListener('pageshow', function () {
+                    Dashboard.showLoadingMsg();
+                    ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+                        boolFields.forEach(function (f) { page.querySelector('#' + f).checked = !!config[f]; });
+                        textFields.forEach(function (f) { page.querySelector('#' + f).value = config[f] || ''; });
+                        numberFields.forEach(function (f) { page.querySelector('#' + f).value = config[f]; });
+                        Dashboard.hideLoadingMsg();
+                    }, function () {
+                        Dashboard.hideLoadingMsg();
+                    });
+                });
+
+                page.querySelector('#cueRebuild').addEventListener('click', function () { post('Rebuild'); });
+                page.querySelector('#cueRemoveAll').addEventListener('click', function () { post('RemoveAll'); });
+
+                page.querySelector('#CueSheetsConfigForm').addEventListener('submit', function (e) {
+                    e.preventDefault();
+                    ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+                        boolFields.forEach(function (f) { config[f] = page.querySelector('#' + f).checked; });
+                        textFields.forEach(function (f) { config[f] = page.querySelector('#' + f).value.trim(); });
+                        numberFields.forEach(function (f) { config[f] = parseInt(page.querySelector('#' + f).value, 10); });
+                        ApiClient.updatePluginConfiguration(pluginId, config).then(function (result) {
+                            Dashboard.processPluginConfigurationUpdateResult(result);
+                        });
+                    });
+                    return false;
+                });
+            })();
+        </script>
+    </div>
+</body>
+</html>

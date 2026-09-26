@@ -1,0 +1,32 @@
+namespace Jellyfin.Plugin.Cue.Library;
+
+/// <summary>
+/// What one reconciliation pass changed.
+/// </summary>
+public sealed class CueReconcileSummary
+{
+    /// <summary>
+    /// Gets or sets the number of albums that hold a single-file cue album.
+    /// </summary>
+    public int Albums { get; set; }
+
+    /// <summary>
+    /// Gets or sets the number of track items created.
+    /// </summary>
+    public int Created { get; set; }
+
+    /// <summary>
+    /// Gets or sets the number of track items updated.
+    /// </summary>
+    public int Updated { get; set; }
+
+    /// <summary>
+    /// Gets or sets the number of track items removed.
+    /// </summary>
+    public int Removed { get; set; }
+
+    /// <summary>
+    /// Gets or sets the number of albums whose sheet was rejected.
+    /// </summary>
+    public int Rejected { get; set; }
+}

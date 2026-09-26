@@ -1,0 +1,256 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Jellyfin.Data.Enums;
+using Jellyfin.Plugin.Cue.Cue;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.Audio;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Persistence;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.Cue.Library;
+
+/// <summary>
+/// Keeps the plugin's track items in step with the cue sheets on disk.
+/// </summary>
+public sealed class CueReconciler
+{
+    private readonly ILibraryManager _libraryManager;
+    private readonly IMediaStreamRepository _mediaStreamRepository;
+    private readonly CueSheetStore _store;
+    private readonly ILogger<CueReconciler> _logger;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="CueReconciler"/> class.
+    /// </summary>
+    /// <param name="libraryManager">The library manager.</param>
+    /// <param name="mediaStreamRepository">The media stream repository.</param>
+    /// <param name="store">The cue sheet store.</param>
+    /// <param name="logger">The logger.</param>
+    public CueReconciler(
+        ILibraryManager libraryManager,
+        IMediaStreamRepository mediaStreamRepository,
+        CueSheetStore store,
+        ILogger<CueReconciler> logger)
+    {
+        _libraryManager = libraryManager;
+        _mediaStreamRepository = mediaStreamRepository;
+        _store = store;
+        _logger = logger;
+    }
+
+    /// <summary>
+    /// Brings every album in the library in step with its cue sheet.
+    /// </summary>
+    /// <param name="progress">Progress, reported over the album count.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>What the pass changed.</returns>
+    public async Task<CueReconcileSummary> RunAsync(IProgress<double>? progress, CancellationToken cancellationToken)
+    {
+        var summary = new CueReconcileSummary();
+        var albums = _libraryManager
+            .GetItemList(new InternalItemsQuery { IncludeItemTypes = [BaseItemKind.MusicAlbum], Recursive = true })
+            .OfType<MusicAlbum>()
+            .ToList();
+
+        var done = 0;
+        foreach (var album in albums)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await ReconcileAsync(album, summary, cancellationToken).ConfigureAwait(false);
+            done++;
+            progress?.Report(albums.Count == 0 ? 100 : 100.0 * done / albums.Count);
+        }
+
+        _logger.LogInformation(
+            "Cue sheets: {Albums} albums, {Created} tracks created, {Updated} updated, {Removed} removed, {Rejected} sheets rejected",
+            summary.Albums,
+            summary.Created,
+            summary.Updated,
+            summary.Removed,
+            summary.Rejected);
+
+        return summary;
+    }
+
+    /// <summary>
+    /// Removes every item the plugin owns.
+    /// </summary>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The number of items removed.</returns>
+    public int RemoveAll(CancellationToken cancellationToken)
+    {
+        var removed = 0;
+        var albums = _libraryManager
+            .GetItemList(new InternalItemsQuery { IncludeItemTypes = [BaseItemKind.MusicAlbum], Recursive = true })
+            .OfType<MusicAlbum>()
+            .ToList();
+
+        foreach (var album in albums)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            foreach (var item in Owned(album))
+            {
+                Delete(item, album);
+                removed++;
+            }
+        }
+
+        _store.Clear();
+        _logger.LogInformation("Cue sheets: removed {Count} plugin items", removed);
+        return removed;
+    }
+
+    private async Task ReconcileAsync(MusicAlbum album, CueReconcileSummary summary, CancellationToken cancellationToken)
+    {
+        var existing = Owned(album);
+        var image = string.IsNullOrEmpty(album.Path) ? null : _store.Get(album.Path);
+
+        if (image is null)
+        {
+            if (!string.IsNullOrEmpty(album.Path) && _store.ErrorFor(album.Path) is not null)
+            {
+                summary.Rejected++;
+            }
+
+            foreach (var orphan in existing)
+            {
+                Delete(orphan, album);
+                summary.Removed++;
+            }
+
+            return;
+        }
+
+        summary.Albums++;
+
+        var byId = existing.ToDictionary(static i => i.Id);
+        var create = new List<BaseItem>();
+
+        foreach (var boundary in image.Boundaries)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var desired = CueItemFactory.Build(image, boundary, album);
+
+            if (byId.Remove(desired.Id, out var current))
+            {
+                if (Apply(desired, current))
+                {
+                    await _libraryManager
+                        .UpdateItemAsync(current, album, ItemUpdateType.MetadataEdit, cancellationToken)
+                        .ConfigureAwait(false);
+                    summary.Updated++;
+                }
+            }
+            else
+            {
+                create.Add(desired);
+                summary.Created++;
+            }
+        }
+
+        if (create.Count > 0)
+        {
+            _libraryManager.CreateItems(create, album, cancellationToken);
+        }
+
+        foreach (var orphan in byId.Values)
+        {
+            Delete(orphan, album);
+            summary.Removed++;
+        }
+
+        if (Plugin.CurrentConfiguration.WriteMediaStreams)
+        {
+            var stream = CueItemFactory.BuildStream(image);
+            foreach (var boundary in image.Boundaries)
+            {
+                _mediaStreamRepository.SaveMediaStreams(
+                    CueTrackIds.TrackId(image.AudioPath, boundary.Number),
+                    [stream],
+                    cancellationToken);
+            }
+        }
+    }
+
+    private static bool Apply(Audio desired, Audio current)
+    {
+        var changed = false;
+
+        if (!string.Equals(current.Name, desired.Name, StringComparison.Ordinal))
+        {
+            current.Name = desired.Name;
+            changed = true;
+        }
+
+        if (current.IndexNumber != desired.IndexNumber
+            || current.ParentIndexNumber != desired.ParentIndexNumber
+            || current.RunTimeTicks != desired.RunTimeTicks
+            || current.ProductionYear != desired.ProductionYear)
+        {
+            current.IndexNumber = desired.IndexNumber;
+            current.ParentIndexNumber = desired.ParentIndexNumber;
+            current.RunTimeTicks = desired.RunTimeTicks;
+            current.ProductionYear = desired.ProductionYear;
+            changed = true;
+        }
+
+        if (!string.Equals(current.Album, desired.Album, StringComparison.Ordinal)
+            || !current.Artists.SequenceEqual(desired.Artists, StringComparer.Ordinal)
+            || !current.AlbumArtists.SequenceEqual(desired.AlbumArtists, StringComparer.Ordinal)
+            || !current.Genres.SequenceEqual(desired.Genres, StringComparer.Ordinal))
+        {
+            current.Album = desired.Album;
+            current.Artists = desired.Artists;
+            current.AlbumArtists = desired.AlbumArtists;
+            current.Genres = desired.Genres;
+            changed = true;
+        }
+
+        foreach (var pair in desired.ProviderIds)
+        {
+            if (!current.ProviderIds.TryGetValue(pair.Key, out var value) || !string.Equals(value, pair.Value, StringComparison.Ordinal))
+            {
+                current.ProviderIds[pair.Key] = pair.Value;
+                changed = true;
+            }
+        }
+
+        if (!string.IsNullOrEmpty(current.Path))
+        {
+            current.Path = string.Empty;
+            changed = true;
+        }
+
+        if (current.IsVirtualItem)
+        {
+            current.IsVirtualItem = false;
+            changed = true;
+        }
+
+        if (!string.Equals(current.Container, desired.Container, StringComparison.Ordinal))
+        {
+            current.Container = desired.Container;
+            changed = true;
+        }
+
+        return changed;
+    }
+
+    private List<Audio> Owned(MusicAlbum album) =>
+        _libraryManager
+            .GetItemList(new InternalItemsQuery { ParentId = album.Id, IncludeItemTypes = [BaseItemKind.Audio] })
+            .OfType<Audio>()
+            .Where(static i => i.ProviderIds.ContainsKey(CueTrackIds.SourceKey))
+            .ToList();
+
+    private void Delete(BaseItem item, BaseItem parent)
+    {
+        _logger.LogDebug("Removing cue track {Name} ({Id})", item.Name, item.Id.ToString("N", CultureInfo.InvariantCulture));
+        _libraryManager.DeleteItem(item, new DeleteOptions { DeleteFileLocation = false }, parent, false);
+    }
+}

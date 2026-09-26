@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="Jellyfin.Plugin.Cue/Jellyfin.Plugin.Cue.csproj" />
+  <Project Path="Jellyfin.Plugin.Cue.Tests/Jellyfin.Plugin.Cue.Tests.csproj" />
+</Solution>

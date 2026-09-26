@@ -1,0 +1,86 @@
+stages:
+  - test
+  - package
+  - upload
+  - release
+  - publish
+
+default:
+  image: mcr.microsoft.com/dotnet/sdk:9.0
+
+variables:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+  PACKAGE_NAME: jellyfin-plugin
+
+test:
+  stage: test
+  script:
+    - dotnet restore Jellyfin.Plugin.Cue.slnx
+    - dotnet build Jellyfin.Plugin.Cue.slnx -c Release --no-restore
+    - dotnet test Jellyfin.Plugin.Cue.slnx -c Release --no-build --logger "junit;LogFilePath=$CI_PROJECT_DIR/test-results/{assembly}.xml"
+  artifacts:
+    when: always
+    reports:
+      junit: test-results/*.xml
+
+package:
+  stage: package
+  rules:
+    - if: $CI_COMMIT_TAG
+  script:
+    - VERSION="${CI_COMMIT_TAG#v}"
+    - BUILD_VERSION="$(sed -n 's/^version:[[:space:]]*"\{0,1\}\([0-9.]*\)"\{0,1\}[[:space:]]*$/\1/p' build.yaml)"
+    - |
+      if [ "$VERSION" != "$BUILD_VERSION" ]; then
+        echo "Tag $CI_COMMIT_TAG does not match build.yaml version $BUILD_VERSION"
+        exit 1
+      fi
+    - apt-get update && apt-get install -y python3-pip
+    - pip install --break-system-packages jprm==1.1.0
+    - mkdir -p artifacts
+    - jprm plugin build . -v "$VERSION" -o artifacts
+    - ZIP="$(cd artifacts && ls *.zip)"
+    - echo "VERSION=$VERSION" >> package.env
+    - echo "ZIP=$ZIP" >> package.env
+    - echo "PACKAGE_URL=$CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/$PACKAGE_NAME/$VERSION/$ZIP" >> package.env
+  artifacts:
+    paths:
+      - artifacts/
+    reports:
+      dotenv: package.env
+
+upload:
+  stage: upload
+  rules:
+    - if: $CI_COMMIT_TAG
+  needs: [package]
+  script:
+    - 'curl --fail-with-body --header "JOB-TOKEN: $CI_JOB_TOKEN" --upload-file "artifacts/$ZIP" "$PACKAGE_URL"'
+
+release:
+  stage: release
+  image: registry.gitlab.com/gitlab-org/release-cli:latest
+  rules:
+    - if: $CI_COMMIT_TAG
+  needs: [package, upload]
+  script:
+    - echo "Releasing $CI_COMMIT_TAG"
+  release:
+    tag_name: $CI_COMMIT_TAG
+    name: "CUE Sheets $VERSION"
+    description: "CUE Sheets $VERSION for Jellyfin 10.11"
+    assets:
+      links:
+        - name: $ZIP
+          url: $PACKAGE_URL
+          link_type: package
+
+publish:
+  stage: publish
+  rules:
+    - if: $CI_COMMIT_TAG
+  needs: [release]
+  trigger:
+    project: jellyfin/jellyfin.ohcs.io
+    branch: main
