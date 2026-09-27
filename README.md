@@ -36,7 +36,7 @@ being seeded, so splitting it would double the storage.
 
 ## Requirements
 
-- Jellyfin 10.11 (`targetAbi 10.11.0.0`, built against Jellyfin.Controller / Jellyfin.Model 10.11.11).
+- Jellyfin 12.1 (`targetAbi 12.1.0.0`, built against Jellyfin.Controller / Jellyfin.Model 12.1.0).
 - FLAC. Other single-file containers (`.ape`, `.wv`, `.tak`) are not sliceable by this plugin
   and are left alone.
 

@@ -1,9 +1,9 @@
 ---
 name: "CUE Sheets"
 guid: "f12544fc-fe6d-4865-94c2-3dd95876adbc"
-version: "1.0.0.0"
-targetAbi: "10.11.0.0"
-framework: "net9.0"
+version: "2.0.0.0"
+targetAbi: "12.1.0.0"
+framework: "net10.0"
 overview: "Play single-file CUE albums as individual tracks without splitting the audio"
 description: >
   Reads the .cue sheet next to a single large FLAC image and presents the album as individual
@@ -16,4 +16,4 @@ owner: "OpenHades"
 artifacts:
 - "Jellyfin.Plugin.Cue.dll"
 changelog: >
-  Initial release.
+  Jellyfin 12.1.
