@@ -5,12 +5,11 @@
 This fork of [OpenHades CUE Sheets](https://gitlab.openhades.com/jellyfin/jellyfin-plugin-cue)
 adds virtual tracks for single-file MP3 albums. Jellyfin indexes each track separately while
 the original recording stays intact. The plugin targets Jellyfin 12.1 and runs end-to-end
-tests on 12.4. This is a development build.
+tests on 12.4.
 
 ## Install
 
-1. Download the **Jellyfin.Plugin.Cue** artifact from a successful
-   [main workflow run](https://github.com/ssalonen/jellyfin-plugin-cue/actions/workflows/ci.yml?query=branch%3Amain).
+1. Download the plugin ZIP from the [latest release](https://github.com/ssalonen/jellyfin-plugin-cue/releases/latest).
 2. Stop Jellyfin. Put the extracted DLL in a subdirectory of the server's plugins folder.
    This fork shares the upstream plugin ID. Keep just one copy installed and check that
    automatic updates from the upstream catalog won't replace it.
@@ -35,6 +34,17 @@ FILE "mix.mp3" MP3
 The last field of each INDEX is a count of 1/75-second CD frames. Turn off **Hide the
 image file** to keep the continuous recording available alongside its tracks. Rescan
 after changing this setting.
+
+## Album updates
+
+After creating, updating or removing CUE tracks, the plugin asks Jellyfin to
+recalculate the affected album's artists and duration from its current tracks.
+This local operation skips locked and unchanged albums and requests no provider
+or artwork downloads. **Rebuild cue tracks** reports the number of albums recalculated.
+
+When upgrading from 2.4, previously imported albums with missing artists or zero
+duration may need a one-time **Refresh metadata** on those albums after the scan.
+An unchanged CUE sheet alone will not trigger a repair.
 
 ## MP3 playback
 

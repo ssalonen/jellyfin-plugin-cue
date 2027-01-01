@@ -180,7 +180,14 @@ def verify(root, albums):
     print("Library", [(t["Name"], t.get("Container")) for t in tracks], flush=True)
     assert len(tracks) == expected
     ids = {t["Name"]: t["Id"] for t in tracks}
-    assert call("/CueSheets/Rebuild", {})["Failed"] == 0
+    # Wait until post-scan writes are complete before measuring a no-op rebuild.
+    for _ in range(120):
+        if not any(t["Key"] == "RefreshLibrary" and t["State"] != "Idle" for t in call("/ScheduledTasks")):
+            break
+        time.sleep(1)
+    else:
+        raise TimeoutError("Library scan did not finish")
+    verify_albums(root, items, albums)
     assert ids == {t["Name"]: t["Id"] for t in items()}
     for name, rate, channels, references, runs in albums:
         original = root / "music" / "Signal Lab" / name / "mix.mp3"
@@ -235,6 +242,64 @@ def verify(root, albums):
         if name in ("Span Xing", "Span ID3", "ID3 only"):
             assert len(joins_checked) == len(runs) - 1, (name, joins_checked)
         assert source == original.read_bytes()
+
+    removed = call("/CueSheets/RemoveAll", {})
+    assert removed["Removed"] == expected and removed["Recalculated"] == len(albums), removed
+    assert not removed["Failed"] and not items()
+    assert call("/CueSheets/RemoveAll", {})["Recalculated"] == 0
+
+
+def verify_albums(root, items, albums):
+    def snapshot():
+        rows = call("/Items?Recursive=true&IncludeItemTypes=MusicAlbum&Fields=AlbumArtist")["Items"]
+        return {a["Name"]: (a["Id"], a.get("AlbumArtist"), sorted(a["Artists"]), a.get("RunTimeTicks", 0))
+                for a in rows}
+
+    def rebuild(count, endpoint="Rebuild"):
+        result = call("/CueSheets/" + endpoint, {})
+        print(endpoint, result, flush=True)
+        assert result["Failed"] == 0 and result["Recalculated"] == count, result
+        if not count:
+            assert not any(result[k] for k in ("Created", "Updated", "Removed")), result
+        return result
+
+    initial = snapshot()
+    tracks = items()
+    assert len(initial) == len(albums)
+    for name, *_ in albums:
+        duration = sum(t["RunTimeTicks"] for t in tracks if t["Album"] == name)
+        assert initial[name][1:] == ("Signal Lab", ["Signal Lab"], duration) and duration > 0, initial[name]
+    rebuild(0)
+
+    folder = root / "music" / "Signal Lab" / "Variable"
+    cue = folder / "mix.cue"
+    original = cue.read_text()
+    edited = original.replace('TITLE "Variable 2"', 'TITLE "Variable 2"\n    PERFORMER "Guest"')
+    cue.write_text(edited)
+    result = rebuild(1)
+    assert result["Updated"] and not result["Created"] and not result["Removed"]
+    changed = snapshot()
+    assert changed["Variable"][2] == ["Guest", "Signal Lab"], changed
+    assert all(changed[k] == initial[k] for k in initial if k != "Variable")
+    rebuild(0)
+
+    cue.write_text(edited.split("  TRACK 02")[0])
+    assert rebuild(1)["Removed"] == 1
+    remaining = [t for t in items() if t["Album"] == "Variable"]
+    assert len(remaining) == 1
+    # Jellyfin truncates ticks per track, so one track can be one tick longer than two.
+    single = snapshot()["Variable"]
+    assert single[:3] == initial["Variable"][:3] and single[3] == remaining[0]["RunTimeTicks"], single
+    cue.unlink()
+    assert rebuild(1)["Removed"] == 1
+    assert not any(t["Album"] == "Variable" for t in items())
+    empty = snapshot()["Variable"]
+    assert not any(empty[1:]), empty
+    rebuild(0)
+    cue.write_text(original)
+    assert rebuild(1)["Created"] == 2
+    assert snapshot() == initial
+    rebuild(0)
 
 with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
     root = Path(tmp).resolve()

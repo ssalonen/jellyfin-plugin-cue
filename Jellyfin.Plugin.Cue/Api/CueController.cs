@@ -63,6 +63,7 @@ public class CueController : ControllerBase
         Created = summary.Created,
         Updated = summary.Updated,
         Removed = summary.Removed,
+        Recalculated = summary.Recalculated,
         Rejected = summary.Rejected,
         Skipped = summary.Skipped,
         Failed = summary.Failed

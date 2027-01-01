@@ -8,6 +8,8 @@ using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Persistence;
+using MediaBrowser.Controller.Providers;
+using MediaBrowser.Model.IO;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Xunit;
@@ -16,6 +18,7 @@ namespace Jellyfin.Plugin.Cue.Tests;
 
 public sealed class CueReconcilerTests
 {
+    private readonly Mock<IProviderManager> _providers = new();
     private readonly Mock<ILibraryManager> _library = new();
     private readonly Mock<IMediaStreamRepository> _streams = new();
     private readonly List<BaseItem> _created = [];
@@ -51,6 +54,36 @@ public sealed class CueReconcilerTests
     }
 
     [Fact]
+    public async Task UnchangedAlbumWithMissingDurationIsSkipped()
+    {
+        using var library = new TempLibrary();
+        var album = AlbumOnDisk(library, Samples.Simple);
+        var store = Store();
+        var image = store.Read(album.Path).Image!;
+        var existing = image.Boundaries.Select(b => CueItemFactory.Build(image, b, album)).ToList();
+
+        var summary = await Reconcile(album, existing, store).RunAsync(null, CancellationToken.None).ConfigureAwait(true);
+
+        Assert.Equal(0, summary.Recalculated);
+        Assert.Empty(_providers.Invocations);
+        Assert.Empty(_streams.Invocations);
+    }
+
+    [Fact]
+    public async Task LockedAlbumDoesNotRefreshAfterTrackCreation()
+    {
+        using var library = new TempLibrary();
+        var album = AlbumOnDisk(library, Samples.Simple);
+        album.IsLocked = true;
+
+        var summary = await Reconcile(album, [], Store()).RunAsync(null, CancellationToken.None).ConfigureAwait(true);
+
+        Assert.Equal(3, summary.Created);
+        Assert.Equal(0, summary.Recalculated);
+        Assert.Empty(_providers.Invocations);
+    }
+
+    [Fact]
     public async Task ANewCueAlbumGetsOneItemPerBoundary()
     {
         using var library = new TempLibrary();
@@ -60,6 +93,7 @@ public sealed class CueReconcilerTests
         var summary = await reconciler.RunAsync(null, CancellationToken.None).ConfigureAwait(true);
 
         Assert.Equal(1, summary.Albums);
+        Assert.Equal(1, summary.Recalculated);
         Assert.Equal(3, summary.Created);
         Assert.Equal(0, summary.Removed);
         Assert.Equal(3, _created.Count);
@@ -83,6 +117,7 @@ public sealed class CueReconcilerTests
 
         Assert.Equal(0, summary.Created);
         Assert.Equal(1, summary.Updated);
+        Assert.Equal(1, summary.Recalculated);
         Assert.Equal(0, summary.Removed);
         Assert.Empty(_created);
         Assert.Empty(_deleted);
@@ -104,6 +139,7 @@ public sealed class CueReconcilerTests
 
         Assert.Equal(0, summary.Albums);
         Assert.Equal(3, summary.Removed);
+        Assert.Equal(1, summary.Recalculated);
         Assert.Equal(0, summary.Skipped);
         Assert.Equal(3, _deleted.Count);
     }
@@ -169,6 +205,7 @@ public sealed class CueReconcilerTests
         Assert.Equal(1, summary.Rejected);
         Assert.Equal(0, summary.Skipped);
         Assert.Equal(3, summary.Removed);
+        Assert.Equal(1, summary.Recalculated);
     }
 
     [Fact]
@@ -183,6 +220,7 @@ public sealed class CueReconcilerTests
         var summary = await Reconcile(album, existing, store).RemoveAllAsync(CancellationToken.None).ConfigureAwait(true);
 
         Assert.Equal(3, summary.Removed);
+        Assert.Equal(1, summary.Recalculated);
         Assert.Equal(0, summary.Failed);
         Assert.Equal(3, _deleted.Count);
     }
@@ -241,6 +279,7 @@ public sealed class CueReconcilerTests
 
         Assert.Equal(0, summary.Failed);
         Assert.Equal(1, summary.Albums);
+        Assert.Equal(1, summary.Recalculated);
         Assert.Equal(3, summary.Created);
         Assert.Equal(3, _created.Count);
         Assert.Equal(2, calls);
@@ -271,11 +310,12 @@ public sealed class CueReconcilerTests
                 _created.AddRange(items);
             });
 
-        var reconciler = new CueReconciler(_library.Object, _streams.Object, Store(), NullLogger<CueReconciler>.Instance);
+        var reconciler = new CueReconciler(_library.Object, _streams.Object, Store(), Mock.Of<IFileSystem>(), _providers.Object, NullLogger<CueReconciler>.Instance);
         var summary = await reconciler.RunAsync(null, CancellationToken.None).ConfigureAwait(true);
 
         Assert.Equal(1, summary.Failed);
         Assert.Equal(1, summary.Albums);
+        Assert.Equal(1, summary.Recalculated);
         Assert.Equal(3, summary.Created);
         Assert.Equal(3, _created.Count);
     }
@@ -328,6 +368,10 @@ public sealed class CueReconcilerTests
 
         Assert.Equal(3, _deleted.Count);
         Assert.All(_deleteParents, parent => Assert.Same(cached, parent));
+        _providers.Verify(m => m.RefreshSingleItem(
+            cached,
+            It.Is<MetadataRefreshOptions>(o => o.ForceSave && o.MetadataRefreshMode == MetadataRefreshMode.None && o.ImageRefreshMode == MetadataRefreshMode.None),
+            It.IsAny<CancellationToken>()), Times.Once);
     }
 
     private static CueSheetStore Store() => new(NullLogger<CueSheetStore>.Instance);
@@ -347,6 +391,6 @@ public sealed class CueReconcilerTests
                 ? (IReadOnlyList<BaseItem>)new BaseItem[] { album }
                 : owned);
 
-        return new CueReconciler(_library.Object, _streams.Object, store, NullLogger<CueReconciler>.Instance);
+        return new CueReconciler(_library.Object, _streams.Object, store, Mock.Of<IFileSystem>(), _providers.Object, NullLogger<CueReconciler>.Instance);
     }
 }

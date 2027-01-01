@@ -26,6 +26,11 @@ public class CueStatusDto
     public int Removed { get; set; }
 
     /// <summary>
+    /// Gets or sets the number of albums recalculated after track writes.
+    /// </summary>
+    public int Recalculated { get; set; }
+
+    /// <summary>
     /// Gets or sets the number of albums whose sheet was rejected.
     /// </summary>
     public int Rejected { get; set; }

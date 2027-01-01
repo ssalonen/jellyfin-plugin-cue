@@ -28,6 +28,11 @@ public sealed class CueReconcileSummary
     public int Removed { get; set; }
 
     /// <summary>
+    /// Gets or sets the number of albums recalculated after track writes.
+    /// </summary>
+    public int Recalculated { get; set; }
+
+    /// <summary>
     /// Gets or sets the number of albums whose sheet was rejected.
     /// </summary>
     public int Rejected { get; set; }
@@ -54,6 +59,7 @@ public sealed class CueReconcileSummary
         Created += other.Created;
         Updated += other.Updated;
         Removed += other.Removed;
+        Recalculated += other.Recalculated;
         Rejected += other.Rejected;
         Skipped += other.Skipped;
         Failed += other.Failed;

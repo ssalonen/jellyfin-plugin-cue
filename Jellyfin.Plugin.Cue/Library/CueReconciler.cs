@@ -8,8 +8,11 @@ using Jellyfin.Data.Enums;
 using Jellyfin.Plugin.Cue.Cue;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Audio;
+using MediaBrowser.Controller.IO;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Persistence;
+using MediaBrowser.Controller.Providers;
+using MediaBrowser.Model.IO;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.Cue.Library;
@@ -21,6 +24,8 @@ public sealed class CueReconciler
 {
     private const int Attempts = 3;
 
+    private readonly IFileSystem _fs;
+    private readonly IProviderManager _providers;
     private readonly ILibraryManager _libraryManager;
     private readonly IMediaStreamRepository _mediaStreamRepository;
     private readonly CueSheetStore _store;
@@ -32,16 +37,22 @@ public sealed class CueReconciler
     /// <param name="libraryManager">The library manager.</param>
     /// <param name="mediaStreamRepository">The media stream repository.</param>
     /// <param name="store">The cue sheet store.</param>
+    /// <param name="fs">Filesystem.</param>
+    /// <param name="providers">Refreshes a single album from its children.</param>
     /// <param name="logger">The logger.</param>
     public CueReconciler(
         ILibraryManager libraryManager,
         IMediaStreamRepository mediaStreamRepository,
         CueSheetStore store,
+        IFileSystem fs,
+        IProviderManager providers,
         ILogger<CueReconciler> logger)
     {
         _libraryManager = libraryManager;
         _mediaStreamRepository = mediaStreamRepository;
         _store = store;
+        _fs = fs;
+        _providers = providers;
         _logger = logger;
     }
 
@@ -104,6 +115,7 @@ public sealed class CueReconciler
             }
 
             var parent = Canonical(album);
+            var before = summary.Removed;
             foreach (var item in owned)
             {
                 if (await TryDeleteAsync(item, parent, cancellationToken).ConfigureAwait(false))
@@ -115,6 +127,11 @@ public sealed class CueReconciler
                     summary.Failed++;
                 }
             }
+
+            if (summary.Removed > before)
+            {
+                await RecalculateAsync(parent, summary, cancellationToken).ConfigureAwait(false);
+            }
         }
 
         _store.Clear();
@@ -125,16 +142,52 @@ public sealed class CueReconciler
         return summary;
     }
 
-    private async Task ReconcileWithRetryAsync(MusicAlbum album, CueReconcileSummary summary, CancellationToken cancellationToken)
+    private async Task RecalculateAsync(MusicAlbum album, CueReconcileSummary summary, CancellationToken cancellationToken)
     {
+        // Tracks arrive after Jellyfin's album scan. Force only the local child aggregation.
         for (var attempt = 1; ; attempt++)
         {
-            var attempted = new CueReconcileSummary();
+            try
+            {
+                var parent = Canonical(album);
+                if (parent.IsLocked)
+                {
+                    return;
+                }
+
+                var options = new MetadataRefreshOptions(new DirectoryService(_fs))
+                {
+                    MetadataRefreshMode = MetadataRefreshMode.None,
+                    ImageRefreshMode = MetadataRefreshMode.None,
+                    ForceSave = true
+                };
+                await _providers.RefreshSingleItem(parent, options, cancellationToken).ConfigureAwait(false);
+                summary.Recalculated++;
+                return;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                if (attempt >= Attempts)
+                {
+                    summary.Failed++;
+                    _logger.LogWarning(ex, "Could not recalculate cue album {Path}", album.Path);
+                    return;
+                }
+
+                await Task.Delay(TimeSpan.FromMilliseconds(250 * attempt), cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task ReconcileWithRetryAsync(MusicAlbum album, CueReconcileSummary summary, CancellationToken cancellationToken)
+    {
+        var attempted = new CueReconcileSummary();
+        for (var attempt = 1; ; attempt++)
+        {
             try
             {
                 await ReconcileAsync(album, attempted, cancellationToken).ConfigureAwait(false);
-                summary.Add(attempted);
-                return;
+                break;
             }
             catch (OperationCanceledException)
             {
@@ -144,18 +197,25 @@ public sealed class CueReconciler
             {
                 if (attempt >= Attempts)
                 {
-                    summary.Failed++;
+                    attempted.Failed++;
                     _logger.LogWarning(
                         ex,
                         "Cue album {Path} still failed after {Attempts} attempts, leaving it to the next pass",
                         album.Path,
                         Attempts);
-                    return;
+                    break;
                 }
 
                 await Task.Delay(TimeSpan.FromMilliseconds(250 * attempt), cancellationToken).ConfigureAwait(false);
             }
         }
+
+        if (attempted.Created + attempted.Updated + attempted.Removed > 0)
+        {
+            await RecalculateAsync(album, attempted, cancellationToken).ConfigureAwait(false);
+        }
+
+        summary.Add(attempted);
     }
 
     private async Task<bool> TryDeleteAsync(BaseItem item, BaseItem parent, CancellationToken cancellationToken)
@@ -225,7 +285,6 @@ public sealed class CueReconciler
             return;
         }
 
-        summary.Albums++;
         var parent = Canonical(album);
 
         var byId = existing.ToDictionary(static i => i.Id);
@@ -249,13 +308,13 @@ public sealed class CueReconciler
             else
             {
                 create.Add(desired);
-                summary.Created++;
             }
         }
 
         if (create.Count > 0)
         {
             _libraryManager.CreateItems(create, parent, cancellationToken);
+            summary.Created += create.Count;
         }
 
         foreach (var orphan in byId.Values)
@@ -264,7 +323,7 @@ public sealed class CueReconciler
             summary.Removed++;
         }
 
-        if (Plugin.CurrentConfiguration.WriteMediaStreams)
+        if (Plugin.CurrentConfiguration.WriteMediaStreams && summary.Created + summary.Updated + summary.Removed > 0)
         {
             var stream = CueItemFactory.BuildStream(image);
             foreach (var boundary in image.Boundaries)
@@ -275,6 +334,8 @@ public sealed class CueReconciler
                     cancellationToken);
             }
         }
+
+        summary.Albums = 1;
     }
 
     private static bool Apply(Audio desired, Audio current)
