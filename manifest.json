@@ -1,0 +1,21 @@
+[
+  {
+    "category": "Music",
+    "guid": "4763a32a-192b-49ec-8404-9e4b7c74c974",
+    "name": "CUE Sheets – MP3 & FLAC",
+    "description": "Presents one MP3 or FLAC recording and a CUE sheet as separate tracks. Streams original MP3 frames with per-track timing and seek metadata.",
+    "owner": "ssalonen",
+    "overview": "Play single-file CUE albums as individual tracks without splitting the audio",
+    "imageUrl": "https://raw.githubusercontent.com/ssalonen/jellyfin-plugin-cue/v2.5.1.0/assets/cue.png",
+    "versions": [
+      {
+        "version": "2.5.1.0",
+        "changelog": "Adds catalog installation and updates with a separate plugin ID. Remove the old CUE plugin before installing this fork.",
+        "targetAbi": "12.2.0.0",
+        "sourceUrl": "https://github.com/ssalonen/jellyfin-plugin-cue/releases/download/v2.5.1.0/Jellyfin-CUE-2.5.1.0.zip",
+        "checksum": "faca98188dad883f89b97eccbded3d2c",
+        "timestamp": "2027-01-01T15:25:55Z"
+      }
+    ]
+  }
+]
