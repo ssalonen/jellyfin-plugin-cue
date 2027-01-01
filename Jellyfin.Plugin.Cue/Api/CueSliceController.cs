@@ -1,14 +1,8 @@
 using System;
-using System.Diagnostics;
-using System.Globalization;
 using System.IO;
-using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
 using Jellyfin.Plugin.Cue.Flac;
 using Jellyfin.Plugin.Cue.Library;
 using Jellyfin.Plugin.Cue.Playback;
-using MediaBrowser.Controller.MediaEncoding;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -23,9 +17,7 @@ namespace Jellyfin.Plugin.Cue.Api;
 [Route(CueSliceRoutes.Base)]
 public class CueSliceController : ControllerBase
 {
-    private static readonly SemaphoreSlim DecodeSlots = new(2, 2);
     private readonly CueSheetStore _store;
-    private readonly IMediaEncoder _encoder;
     private readonly SliceTokenSigner _signer;
     private readonly FlacSliceLayoutCache _layouts;
 
@@ -35,11 +27,9 @@ public class CueSliceController : ControllerBase
     /// <param name="signer">The token signer.</param>
     /// <param name="layouts">The cache of renumbered frame maps.</param>
     /// <param name="store">Current album plans.</param>
-    /// <param name="encoder">Jellyfin's FFmpeg installation.</param>
-    public CueSliceController(CueSheetStore store, IMediaEncoder encoder, SliceTokenSigner signer, FlacSliceLayoutCache layouts)
+    public CueSliceController(CueSheetStore store, SliceTokenSigner signer, FlacSliceLayoutCache layouts)
     {
         _store = store;
-        _encoder = encoder;
         _signer = signer;
         _layouts = layouts;
     }
@@ -56,16 +46,11 @@ public class CueSliceController : ControllerBase
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<ActionResult> Get([FromRoute] string token)
+    public ActionResult Get([FromRoute] string token)
     {
         if (!_signer.TryValidate(token, DateTimeOffset.UtcNow, out var slice))
         {
             return Forbid();
-        }
-
-        if (slice.AudioPath.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase))
-        {
-            return await GetMp3Async(slice, HttpContext.RequestAborted).ConfigureAwait(false);
         }
 
         FileStream file;
@@ -80,10 +65,24 @@ public class CueSliceController : ControllerBase
 
         try
         {
+            if (slice.AudioPath.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase))
+            {
+                var image = _store.Get(Path.GetDirectoryName(slice.AudioPath) ?? string.Empty);
+                if (image?.Mp3Slices is null || !string.Equals(image.AudioPath, slice.AudioPath, StringComparison.Ordinal)
+                    || !image.Mp3Slices.TryGetValue(slice.StartSample, out var track)
+                    || track.Range.SampleCount != slice.EndSample - slice.StartSample)
+                {
+                    file.Dispose();
+                    return NotFound();
+                }
+
+                return File(new FlacSliceStream(track.Prefix, file, track.Range), "audio/mpeg", enableRangeProcessing: true);
+            }
+
             var metadata = FlacReader.Read(file);
             if (metadata is null)
             {
-                await file.DisposeAsync().ConfigureAwait(false);
+                file.Dispose();
                 return NotFound();
             }
 
@@ -102,84 +101,8 @@ public class CueSliceController : ControllerBase
         }
         catch (Exception)
         {
-            await file.DisposeAsync().ConfigureAwait(false);
+            file.Dispose();
             throw;
-        }
-    }
-
-    private async Task<ActionResult> GetMp3Async(SliceToken slice, CancellationToken cancellationToken)
-    {
-        var image = _store.Get(Path.GetDirectoryName(slice.AudioPath) ?? string.Empty);
-        if (image is null || !string.Equals(image.AudioPath, slice.AudioPath, StringComparison.Ordinal)
-            || !image.Boundaries.Any(b => b.StartSample == slice.StartSample && b.EndSample == slice.EndSample))
-        {
-            return NotFound();
-        }
-
-        if (image.CopyOffsets is { } offsets)
-        {
-            var plan = new FlacSlicePlan(offsets[slice.StartSample], offsets[slice.EndSample], slice.StartSample, slice.EndSample - slice.StartSample);
-            var file = System.IO.File.OpenRead(slice.AudioPath);
-            return File(new FlacSliceStream([], file, plan), "audio/mpeg", enableRangeProcessing: true);
-        }
-
-        await DecodeSlots.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            return await DecodeAsync(slice, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            DecodeSlots.Release();
-        }
-    }
-
-    private async Task<ActionResult> DecodeAsync(SliceToken slice, CancellationToken cancellationToken)
-    {
-        // Decode from the beginning to preserve the bit reservoir and filterbank state.
-        // A seekable temporary output lets FFmpeg finalize STREAMINFO before HTTP range requests.
-        var path = Path.GetTempFileName();
-        try
-        {
-            var startInfo = new ProcessStartInfo
-            {
-                FileName = _encoder.EncoderPath,
-                UseShellExecute = false,
-                ArgumentList =
-                {
-                    "-nostdin", "-v", "error", "-y", "-f", "mp3", "-i", slice.AudioPath,
-                    "-map", "0:a:0", "-map_metadata", "-1", "-af",
-                    string.Create(CultureInfo.InvariantCulture, $"atrim=start_sample={slice.StartSample}:end_sample={slice.EndSample},asetpts=PTS-STARTPTS"),
-                    "-c:a", "flac", "-sample_fmt", "s32", "-compression_level", "0", "-f", "flac", path
-                }
-            };
-            using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("FFmpeg could not start.");
-            try
-            {
-                await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                process.Kill();
-                await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
-                throw;
-            }
-
-            if (process.ExitCode != 0)
-            {
-                return StatusCode(StatusCodes.Status502BadGateway);
-            }
-
-            var output = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.DeleteOnClose | FileOptions.Asynchronous);
-            path = null;
-            return File(output, "audio/flac", enableRangeProcessing: true);
-        }
-        finally
-        {
-            if (path is not null)
-            {
-                System.IO.File.Delete(path);
-            }
         }
     }
 }

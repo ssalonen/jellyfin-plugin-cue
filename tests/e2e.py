@@ -25,11 +25,21 @@ def call(path, body=None, raw=False, headers=None):
         data = resp.read()
         return data if raw else json.loads(data) if data else None
 
-def generate(folder, name, args):
+# name, sample rate, channels, encoder settings
+cases = [
+    ("Independent", 44100, 2, ["-b:a", "128k", "-reservoir", "0", "-write_xing", "0"]),
+    ("Continuous", 44100, 2, ["-b:a", "128k", "-write_xing", "0"]),
+    ("Variable", 44100, 2, ["-q:a", "3"]),
+    ("Mono", 32000, 1, ["-b:a", "32k", "-write_xing", "0"]),
+    ("HighRate", 48000, 2, ["-b:a", "320k"]),
+    ("Average", 48000, 2, ["-abr", "1", "-b:a", "96k"]),
+]
+
+def generate(folder, name, rate, channels, args):
     folder.mkdir(parents=True)
     subprocess.run([ffmpeg, "-v", "error", "-f", "lavfi", "-i",
-                    "anoisesrc=color=pink:sample_rate=44100:duration=5:seed=9",
-                    "-ac", "2", "-c:a", "libmp3lame", *args, str(folder / "mix.mp3")], check=True)
+                    f"anoisesrc=color=pink:sample_rate={rate}:duration=5:seed=9",
+                    "-ac", str(channels), "-c:a", "libmp3lame", *args, str(folder / "mix.mp3")], check=True)
     (folder / "mix.cue").write_text(f'''PERFORMER "Signal Lab"
 TITLE "{name}"
 FILE "mix.mp3" MP3
@@ -38,12 +48,12 @@ FILE "mix.mp3" MP3
     INDEX 01 00:00:00
   TRACK 02 AUDIO
     TITLE "{name} Second"
-    INDEX 01 00:02:00
+    INDEX 01 00:02:07
 ''')
 
-def pcm(data):
-    return subprocess.check_output([ffmpeg, "-v", "error", "-i", "pipe:0",
-                                    "-f", "s16le", "pipe:1"], input=data)
+def pcm(path):
+    return subprocess.check_output([ffmpeg, "-v", "error", "-i", str(path),
+                                    "-f", "s16le", "pipe:1"])
 
 def verify(root):
     global auth
@@ -79,39 +89,45 @@ def verify(root):
         if _ == 4:
             call("/Library/Refresh", {})
         tracks = items()
-        if len(tracks) == 6:
+        if len(tracks) == 2 * len(cases):
             break
         time.sleep(1)
     print("Library", [(t["Name"], t.get("Container")) for t in tracks], flush=True)
-    assert len(tracks) == 6
+    assert len(tracks) == 2 * len(cases)
     ids = {t["Name"]: t["Id"] for t in tracks}
     assert call("/CueSheets/Rebuild", {})["Failed"] == 0
     assert ids == {t["Name"]: t["Id"] for t in items()}
-    for name in ("Independent", "Continuous", "Variable"):
-        source = (root / "music" / "Signal Lab" / name / "mix.mp3").read_bytes()
+    for name, rate, channels, _ in cases:
+        original = root / "music" / "Signal Lab" / name / "mix.mp3"
+        source = original.read_bytes()
         chunks = []
         for part in ("First", "Second"):
             uid = ids[name + " " + part]
             info = call("/Items/" + uid + "/PlaybackInfo?UserId=" + login["User"]["Id"])
             media = next(m for m in info["MediaSources"] if "/CueSlice/" in m.get("Path", ""))
-            assert media["Container"] == ("mp3" if name == "Independent" else "flac")
+            assert media["Container"] == "mp3"
             path = "/CueSlice/" + media["Path"].split("/CueSlice/")[1]
             data = call(path, raw=True)
             streamed = call(f"/Audio/{uid}/stream?static=true&mediaSourceId={media['Id']}", raw=True)
             assert streamed == data, (len(streamed), len(data))
             assert call(path, raw=True, headers={"Range": "bytes=17-120"}) == data[17:121]
-            assert len(pcm(data)) > 44100 * 4
-            chunks.append(data)
-            print(name, part, media["Container"], len(data), flush=True)
-        if name == "Independent":
-            assert b"".join(chunks) == source[source.index(b"\xff\xfb"):]
-        else:
-            assert len(pcm(chunks[0])) == 2 * 44100 * 4
-            reference = subprocess.check_output([ffmpeg, "-v", "error", "-i",
-                str(root / "music" / "Signal Lab" / name / "mix.mp3"), "-f", "s16le", "pipe:1"])
-            decoded = b"".join(map(pcm, chunks))
-            assert len(decoded) == len(reference), (len(decoded), len(reference))
-            assert max(abs(a-b) for a,b in zip(array.array("h", reference), array.array("h", decoded))) <= 1
+            middle = len(data) // 2
+            assert call(path, raw=True, headers={"Range": f"bytes={middle}-"}) == data[middle:]
+            # Only the two prefix frames are synthesized. All remaining bytes must
+            # be an unmodified contiguous region of the generated MP3.
+            header = 2 * (144000 * 320 // rate)
+            assert len(data) > header and data[header:] in source
+            output = root / f"{name}-{part}.mp3"
+            output.write_bytes(data)
+            chunks.append(pcm(output))
+            print(name, part, rate, channels, "MP3", len(data), len(chunks[-1]), flush=True)
+        reference = pcm(original)
+        decoded = b"".join(chunks)
+        assert len(chunks[0]) == round(157 * rate / 75) * channels * 2
+        assert len(decoded) == len(reference), (len(decoded), len(reference))
+        errors = [abs(a-b) for a,b in zip(array.array("h", reference), array.array("h", decoded))]
+        assert max(errors) <= 1, (name, max(errors), errors.index(max(errors)))
+        assert source == original.read_bytes()
 
 with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
     root = Path(tmp).resolve()
@@ -119,9 +135,8 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
     plugins.mkdir(parents=True)
     shutil.copy(dll, plugins)
     music = root / "music/Signal Lab"
-    generate(music / "Independent", "Independent", ["-b:a", "128k", "-reservoir", "0", "-write_xing", "0"])
-    generate(music / "Continuous", "Continuous", ["-b:a", "128k", "-write_xing", "0"])
-    generate(music / "Variable", "Variable", ["-q:a", "3"])
+    for case in cases:
+        generate(music / case[0], *case)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]

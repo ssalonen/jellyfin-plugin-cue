@@ -76,8 +76,9 @@ public class CueTrackMediaSourceProvider : IMediaSourceProvider
             $"{_applicationHost.GetApiUrlForLocalAccess(null, false).TrimEnd('/')}/{CueSliceRoutes.Base}/{CueSliceRoutes.Stream}/{token}");
 
         var image = _store.Get(Path.GetDirectoryName(audioPath) ?? string.Empty);
+        var container = image?.Container ?? (audioPath.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase) ? "mp3" : "flac");
         var stream = image is null
-            ? new MediaStream { Type = MediaStreamType.Audio, Index = 0, IsDefault = true, Codec = "flac" }
+            ? new MediaStream { Type = MediaStreamType.Audio, Index = 0, IsDefault = true, Codec = container }
             : CueItemFactory.BuildStream(image);
 
         return new MediaSourceInfo
@@ -89,7 +90,7 @@ public class CueTrackMediaSourceProvider : IMediaSourceProvider
             EncoderPath = url,
             EncoderProtocol = MediaProtocol.Http,
             Type = MediaSourceType.Default,
-            Container = image?.Container ?? "flac",
+            Container = container,
             RunTimeTicks = audio.RunTimeTicks,
             IsRemote = false,
             SupportsDirectPlay = true,

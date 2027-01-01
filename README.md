@@ -40,17 +40,16 @@ after changing this setting.
 
 * The scanner supports MPEG-1 Layer III (32, 44.1 or 48 kHz), one CUE and one supported
   audio file per album. Unsupported or ambiguous input stays visible as a regular file.
-* For constant bitrate audio without Xing/Info, the scanner rounds each cut to the nearest
-  MP3 frame and checks the bit reservoir. If every cut is independent, the plugin serves
-  original MP3 frames directly. This preserves the compressed data. Separately started
-  decoders can still have short startup transients.
-* Otherwise, including for variable bitrate recordings, Jellyfin's FFmpeg decodes from
-  the beginning, trims at the requested samples and writes a temporary 24-bit FLAC track.
-  This avoids a second lossy encode. Each request, including a seek, may repeat this work.
-  Allow temporary space for concurrent tracks and expect higher startup latency for late
-  cuts in long mixes. Temporary tracks are removed when the response closes.
-* Both paths support HTTP ranges. Continuous playback across virtual tracks depends
-  on the client. Use the original recording for uninterrupted listening.
+* Every virtual MP3 track streams the original compressed audio frames. The plugin
+  writes no temporary audio and runs no encoder. Jellyfin can still transcode when
+  a client's playback profile requires it.
+* Each track starts with a generated Xing seek table and a silent frame holding
+  any earlier compressed bytes needed by the decoder (the MP3 bit reservoir).
+  One preceding source frame, when available, warms up the decoder. Gapless
+  delay and padding fields tell the player which samples to skip at both ends.
+* Clients that ignore gapless metadata can play a short lead-in or overlap at
+  a cut. Use the original recording for uninterrupted playback on those clients.
+  If upgrading from 2.1, rescan and rebuild cue tracks to refresh the codec.
 
 ## FLAC playback and library behavior
 
@@ -122,7 +121,20 @@ On Linux x64, `bash tests/linux.sh` downloads checksum-pinned Jellyfin and FFmpe
 archives and runs the integration suite. On other platforms, set `JELLYFIN` and
 `FFMPEG` to the server and encoder executables and run `python3 tests/e2e.py`.
 
-The test starts a temporary loopback-only server, creates a Music library and checks
-six virtual tracks, stable IDs on rebuild, playback through Jellyfin, byte ranges
-and decoded sample continuity. FFmpeg generates all inputs from deterministic pink
-noise at runtime. No recordings or external audio downloads are needed.
+GitHub Actions runs the smoke test on pushes to main, pull requests and manual runs.
+It starts a disposable loopback-only Jellyfin instance with the built plugin and a
+new Music library. FFmpeg generates five seconds of seeded pink noise per case.
+
+| MP3 case | Sample rate | Channels | Encoder settings |
+|---|---:|---|---|
+| Independent | 44.1 kHz | stereo | 128 kb/s CBR, reservoir off, no Xing |
+| Continuous | 44.1 kHz | stereo | 128 kb/s CBR, reservoir on, no Xing |
+| Variable | 44.1 kHz | stereo | VBR quality 3, Xing |
+| Mono | 32 kHz | mono | 32 kb/s CBR, no Xing |
+| HighRate | 48 kHz | stereo | 320 kb/s CBR, Info |
+| Average | 48 kHz | stereo | 96 kb/s ABR |
+
+The test checks 12 virtual tracks, stable IDs on rebuild, Jellyfin playback,
+HTTP ranges, unchanged source frames and exact decoded sample counts. It compares
+the rejoined audio against the full source with a tolerance of one 16-bit PCM
+unit. No recordings or external audio downloads are needed.

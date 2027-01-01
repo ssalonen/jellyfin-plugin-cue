@@ -106,7 +106,7 @@ public static class CueItemFactory
             IsDefault = true,
             Codec = image.Container,
             SampleRate = image.SampleRate,
-            BitDepth = image.CopyOffsets is null ? image.Metadata?.StreamInfo.BitsPerSample ?? 24 : null,
+            BitDepth = image.Metadata?.StreamInfo.BitsPerSample,
             Channels = image.Channels
         };
     }

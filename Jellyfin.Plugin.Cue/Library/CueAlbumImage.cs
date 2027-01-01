@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Jellyfin.Plugin.Cue.Cue;
 using Jellyfin.Plugin.Cue.Flac;
+using Jellyfin.Plugin.Cue.Mp3;
 
 namespace Jellyfin.Plugin.Cue.Library;
 
@@ -64,9 +65,9 @@ public sealed class CueAlbumImage
 
     internal int Channels { get; init; }
 
-    internal IReadOnlyDictionary<long, long>? CopyOffsets { get; init; }
+    internal IReadOnlyDictionary<long, Mp3Slice>? Mp3Slices { get; init; }
 
-    internal string Container => CopyOffsets is null ? "flac" : "mp3";
+    internal string Container => Mp3Slices is null ? "flac" : "mp3";
 
     /// <summary>
     /// Gets the sample range of every audio track.

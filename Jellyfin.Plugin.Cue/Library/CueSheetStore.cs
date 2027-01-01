@@ -160,7 +160,7 @@ public class CueSheetStore
                     {
                         SampleRate = rate,
                         Channels = mp3?.Channels ?? metadata!.StreamInfo.Channels,
-                        CopyOffsets = mp3?.CopyOffsets(boundaries)
+                        Mp3Slices = mp3?.Plan(audio, boundaries)
                     });
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
