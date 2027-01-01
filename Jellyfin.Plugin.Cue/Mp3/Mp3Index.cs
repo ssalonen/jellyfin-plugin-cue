@@ -179,7 +179,7 @@ internal sealed class Mp3Index
 
         // LAME-style gapless fields: two 12-bit values, excluding decoder delay.
         var encoder = tag[120..];
-        "Lavf"u8.CopyTo(encoder);
+        "LAME"u8.CopyTo(encoder);
         encoder[21] = (byte)(delay >> 4);
         encoder[22] = (byte)(((delay & 15) << 4) | (padding >> 8));
         encoder[23] = (byte)padding;

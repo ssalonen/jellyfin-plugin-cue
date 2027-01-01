@@ -9,6 +9,7 @@ import socket
 import subprocess
 import tempfile
 import time
+import wave
 from urllib.request import Request, urlopen
 from urllib.error import URLError
 
@@ -120,6 +121,13 @@ def verify(root):
             output = root / f"{name}-{part}.mp3"
             output.write_bytes(data)
             chunks.append(pcm(output))
+            if shutil.which("afconvert"):
+                # Core Audio recognizes the LAME gapless marker but ignores Lavf.
+                wav = output.with_suffix(".wav")
+                subprocess.run(["afconvert", "-f", "WAVE", "-d", f"LEI16@{rate}",
+                                str(output), str(wav)], check=True)
+                with wave.open(str(wav)) as native:
+                    assert native.getnframes() * channels * 2 == len(chunks[-1]), (name, part, native.getnframes())
             print(name, part, rate, channels, "MP3", len(data), len(chunks[-1]), flush=True)
         reference = pcm(original)
         decoded = b"".join(chunks)

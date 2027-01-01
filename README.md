@@ -138,3 +138,5 @@ The test checks 12 virtual tracks, stable IDs on rebuild, Jellyfin playback,
 HTTP ranges, unchanged source frames and exact decoded sample counts. It compares
 the rejoined audio against the full source with a tolerance of one 16-bit PCM
 unit. No recordings or external audio downloads are needed.
+
+On macOS, the same test also checks each track’s decoded sample count with Core Audio via `afconvert`.

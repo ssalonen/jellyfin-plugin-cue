@@ -66,6 +66,7 @@ public sealed class Mp3Tests
         Assert.Equal(mode, prefix[3]);
         Assert.Equal(mode, prefix[(prefix.Length / 2) + 3]);
         var gap = (mode == 0xc4 ? 21 : 36) + 120 + 21;
+        Assert.Equal("LAME"u8.ToArray(), prefix[(gap - 21)..(gap - 17)]);
         Assert.Equal(1152 - 529, (prefix[gap] << 4) + (prefix[gap + 1] >> 4));
         Assert.Equal(2304 - 1176 + 529, ((prefix[gap + 1] & 15) << 8) + prefix[gap + 2]);
     }
