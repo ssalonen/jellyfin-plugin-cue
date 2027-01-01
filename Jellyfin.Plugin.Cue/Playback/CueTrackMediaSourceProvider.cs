@@ -89,7 +89,7 @@ public class CueTrackMediaSourceProvider : IMediaSourceProvider
             EncoderPath = url,
             EncoderProtocol = MediaProtocol.Http,
             Type = MediaSourceType.Default,
-            Container = "flac",
+            Container = image?.Container ?? "flac",
             RunTimeTicks = audio.RunTimeTicks,
             IsRemote = false,
             SupportsDirectPlay = true,

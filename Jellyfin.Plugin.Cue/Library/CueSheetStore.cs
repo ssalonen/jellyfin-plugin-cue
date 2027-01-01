@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using Jellyfin.Plugin.Cue.Cue;
 using Jellyfin.Plugin.Cue.Flac;
+using Jellyfin.Plugin.Cue.Mp3;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.Cue.Library;
@@ -101,19 +102,21 @@ public class CueSheetStore
         try
         {
             using var audio = File.Open(audioPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-            var metadata = FlacReader.Read(audio);
-            if (metadata is null)
+            var isMp3 = audioPath.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase);
+            var mp3 = isMp3 ? Mp3Index.Read(audio) : null;
+            var metadata = isMp3 ? null : FlacReader.Read(audio);
+            if (metadata is null && mp3 is null)
             {
-                return CueAlbumResult.FromRejection("The audio file is not a readable FLAC file.");
+                return CueAlbumResult.FromRejection("The audio file is not a supported FLAC or MPEG-1 Layer III file.");
             }
 
-            var streamInfo = metadata.StreamInfo;
-            if (streamInfo.SampleRate <= 0)
+            var rate = mp3?.Rate ?? metadata!.StreamInfo.SampleRate;
+            if (rate <= 0)
             {
                 return CueAlbumResult.FromRejection("The audio file declares no sample rate.");
             }
 
-            var totalSamples = streamInfo.TotalSamples;
+            var totalSamples = mp3?.Total ?? metadata!.StreamInfo.TotalSamples;
             if (totalSamples <= 0)
             {
                 return CueAlbumResult.FromRejection("The audio file declares no sample count.");
@@ -126,7 +129,7 @@ public class CueSheetStore
             var hash = CueTrackIds.SheetHash(bytes);
             var sheetPath = cuePath;
 
-            if (!result.Success && config.UseEmbeddedCueSheet && metadata.EmbeddedCueSheetText is { Length: > 0 } embedded)
+            if (!result.Success && config.UseEmbeddedCueSheet && metadata?.EmbeddedCueSheetText is { Length: > 0 } embedded)
             {
                 var fallback = CueSheetParser.Parse(embedded);
                 if (fallback.Success)
@@ -142,13 +145,23 @@ public class CueSheetStore
                 return CueAlbumResult.FromRejection(result.Error);
             }
 
+            if (isMp3 && !string.Equals(result.Sheet.FileName, Path.GetFileName(audioPath), StringComparison.OrdinalIgnoreCase))
+            {
+                return CueAlbumResult.FromRejection("The sheet must reference the adjacent MP3 file.");
+            }
+
             _logger.LogDebug("Read {Path} as {Encoding}", cuePath, encoding);
 
-            var boundaries = CueTimeline.Resolve(result.Sheet, streamInfo.SampleRate, totalSamples, config.PregapPolicy);
+            var boundaries = CueTimeline.Resolve(result.Sheet, rate, totalSamples, config.PregapPolicy);
             return boundaries.Count == 0
                 ? CueAlbumResult.FromRejection("The sheet resolved to no playable track.")
                 : CueAlbumResult.FromImage(
-                    new CueAlbumImage(sheetPath, audioPath, result.Sheet, metadata, boundaries, hash, result.Warnings));
+                    new CueAlbumImage(sheetPath, audioPath, result.Sheet, metadata, boundaries, hash, result.Warnings)
+                    {
+                        SampleRate = rate,
+                        Channels = mp3?.Channels ?? metadata!.StreamInfo.Channels,
+                        CopyOffsets = mp3?.CopyOffsets(boundaries)
+                    });
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {

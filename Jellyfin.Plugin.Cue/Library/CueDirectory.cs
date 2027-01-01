@@ -19,6 +19,10 @@ public static class CueDirectory
     /// </summary>
     public const string CueExtension = ".cue";
 
+    internal static bool IsAudio(string? extension) =>
+        string.Equals(extension, AudioExtension, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(extension, ".mp3", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
     /// Finds the cue sheet and the audio file of a single-file album.
     /// </summary>
@@ -41,7 +45,7 @@ public static class CueDirectory
                 cue = file;
                 cueCount++;
             }
-            else if (string.Equals(extension, AudioExtension, StringComparison.OrdinalIgnoreCase))
+            else if (IsAudio(extension))
             {
                 audio = file;
                 audioCount++;

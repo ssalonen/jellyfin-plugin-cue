@@ -71,8 +71,8 @@ public sealed class CueTrackMediaSourceProviderTests
         var stream = Assert.Single(source.MediaStreams);
         Assert.Equal(MediaStreamType.Audio, stream.Type);
         Assert.Equal("flac", stream.Codec);
-        Assert.Equal(image.Metadata.StreamInfo.SampleRate, stream.SampleRate);
-        Assert.Equal(image.Metadata.StreamInfo.Channels, stream.Channels);
+        Assert.Equal(image.SampleRate, stream.SampleRate);
+        Assert.Equal(image.Channels, stream.Channels);
 
         Assert.True(_signer.TryValidate(source.Path[(source.Path.LastIndexOf('/') + 1)..], DateTimeOffset.UtcNow, out var slice));
         Assert.Equal(track.Id, slice.ItemId);

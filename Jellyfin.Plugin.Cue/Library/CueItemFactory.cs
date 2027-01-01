@@ -39,7 +39,7 @@ public static class CueItemFactory
             IndexNumber = boundary.Number,
             ParentIndexNumber = image.Sheet.DiscNumber,
             RunTimeTicks = image.SamplesToTicks(boundary.SampleCount),
-            Container = "flac",
+            Container = image.Container,
             Album = album?.Name ?? image.Sheet.Title,
             ProductionYear = album?.ProductionYear ?? image.Sheet.Year,
             Artists = performer is null ? [] : [performer],
@@ -99,16 +99,15 @@ public static class CueItemFactory
     {
         ArgumentNullException.ThrowIfNull(image);
 
-        var info = image.Metadata.StreamInfo;
         return new MediaStream
         {
             Type = MediaStreamType.Audio,
             Index = 0,
             IsDefault = true,
-            Codec = "flac",
-            SampleRate = info.SampleRate,
-            BitDepth = info.BitsPerSample,
-            Channels = info.Channels
+            Codec = image.Container,
+            SampleRate = image.SampleRate,
+            BitDepth = image.CopyOffsets is null ? image.Metadata?.StreamInfo.BitsPerSample ?? 24 : null,
+            Channels = image.Channels
         };
     }
 }

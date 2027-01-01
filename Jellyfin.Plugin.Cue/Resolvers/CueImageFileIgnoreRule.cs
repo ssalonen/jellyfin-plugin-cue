@@ -35,7 +35,7 @@ public class CueImageFileIgnoreRule : IResolverIgnoreRule
             return false;
         }
 
-        if (!string.Equals(Path.GetExtension(fileInfo.FullName), CueDirectory.AudioExtension, StringComparison.OrdinalIgnoreCase))
+        if (!CueDirectory.IsAudio(Path.GetExtension(fileInfo.FullName)))
         {
             return false;
         }

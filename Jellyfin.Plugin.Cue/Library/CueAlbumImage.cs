@@ -24,7 +24,7 @@ public sealed class CueAlbumImage
         string cuePath,
         string audioPath,
         CueSheet sheet,
-        FlacMetadata metadata,
+        FlacMetadata? metadata,
         IReadOnlyList<CueTrackBoundary> boundaries,
         string cueHash,
         IReadOnlyList<string> warnings)
@@ -33,6 +33,8 @@ public sealed class CueAlbumImage
         AudioPath = audioPath;
         Sheet = sheet;
         Metadata = metadata;
+        SampleRate = metadata?.StreamInfo.SampleRate ?? 0;
+        Channels = metadata?.StreamInfo.Channels ?? 0;
         Boundaries = boundaries;
         CueHash = cueHash;
         Warnings = warnings;
@@ -56,7 +58,15 @@ public sealed class CueAlbumImage
     /// <summary>
     /// Gets the metadata of the audio file.
     /// </summary>
-    public FlacMetadata Metadata { get; }
+    public FlacMetadata? Metadata { get; }
+
+    internal int SampleRate { get; init; }
+
+    internal int Channels { get; init; }
+
+    internal IReadOnlyDictionary<long, long>? CopyOffsets { get; init; }
+
+    internal string Container => CopyOffsets is null ? "flac" : "mp3";
 
     /// <summary>
     /// Gets the sample range of every audio track.
@@ -97,5 +107,5 @@ public sealed class CueAlbumImage
     /// <param name="samples">The sample count.</param>
     /// <returns>The duration in ticks.</returns>
     public long SamplesToTicks(long samples) =>
-        Metadata.StreamInfo.SampleRate <= 0 ? 0 : (long)(samples * (double)TimeSpan.TicksPerSecond / Metadata.StreamInfo.SampleRate);
+        SampleRate <= 0 ? 0 : (long)(samples * (double)TimeSpan.TicksPerSecond / SampleRate);
 }
