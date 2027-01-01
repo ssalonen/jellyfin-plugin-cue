@@ -1,17 +1,58 @@
-# jellyfin-plugin-cue
+# CUE Sheets for Jellyfin · MP3 and FLAC
 
-Shows a single-file CUE album as individual tracks in Jellyfin, without splitting the audio.
+[![Tests](https://github.com/ssalonen/jellyfin-plugin-cue/actions/workflows/ci.yml/badge.svg)](https://github.com/ssalonen/jellyfin-plugin-cue/actions/workflows/ci.yml)
 
-An album folder holding exactly one `.cue` and exactly one `.flac` normally appears in Jellyfin
-as one hour-long track, because Jellyfin core ignores cue sheets entirely. This plugin reads the
-sheet, hides the image file, and creates one library item per cue track. Playback serves each
-track as a byte range of the original FLAC behind a synthesized header — no `ffmpeg`, no
-transcode directory, no second copy of the audio on disk.
+This fork of [OpenHades CUE Sheets](https://gitlab.openhades.com/jellyfin/jellyfin-plugin-cue)
+adds virtual tracks for single-file MP3 albums. Jellyfin indexes each track separately while
+the original recording stays intact. The plugin targets Jellyfin 12.1 and runs end-to-end
+tests on 12.4. This is a development build.
 
-That last point is the reason the plugin exists: the image file is usually live torrent payload
-being seeded, so splitting it would double the storage.
+## Install
 
-## What it does
+1. Download the **Jellyfin.Plugin.Cue** artifact from a successful
+   [main workflow run](https://github.com/ssalonen/jellyfin-plugin-cue/actions/workflows/ci.yml?query=branch%3Amain).
+2. Stop Jellyfin. Put the extracted DLL in a subdirectory of the server's plugins folder.
+   This fork shares the upstream plugin ID. Keep just one copy installed and check that
+   automatic updates from the upstream catalog won't replace it.
+3. Restart Jellyfin. In a Music library, use a separate folder for each album.
+   Scan the library, then run **Rebuild cue tracks** if needed.
+
+For example, place `mix.mp3` and `mix.cue` together under `Music/Artist/Mix/`.
+The sheet must reference the adjacent MP3 by filename.
+
+```text
+PERFORMER "Signal Lab"
+TITLE "Mix"
+FILE "mix.mp3" MP3
+  TRACK 01 AUDIO
+    TITLE "Opening"
+    INDEX 01 00:00:00
+  TRACK 02 AUDIO
+    TITLE "Second track"
+    INDEX 01 03:12:25
+```
+
+The last field of each INDEX is a count of 1/75-second CD frames. Turn off **Hide the
+image file** to keep the continuous recording available alongside its tracks. Rescan
+after changing this setting.
+
+## MP3 playback
+
+* The scanner supports MPEG-1 Layer III (32, 44.1 or 48 kHz), one CUE and one supported
+  audio file per album. Unsupported or ambiguous input stays visible as a regular file.
+* For constant bitrate audio without Xing/Info, the scanner rounds each cut to the nearest
+  MP3 frame and checks the bit reservoir. If every cut is independent, the plugin serves
+  original MP3 frames directly. This preserves the compressed data. Separately started
+  decoders can still have short startup transients.
+* Otherwise, including for variable bitrate recordings, Jellyfin's FFmpeg decodes from
+  the beginning, trims at the requested samples and writes a temporary 24-bit FLAC track.
+  This avoids a second lossy encode. Each request, including a seek, may repeat this work.
+  Allow temporary space for concurrent tracks and expect higher startup latency for late
+  cuts in long mixes. Temporary tracks are removed when the response closes.
+* Both paths support HTTP ranges. Continuous playback across virtual tracks depends
+  on the client. Use the original recording for uninterrupted listening.
+
+## FLAC playback and library behavior
 
 - Parses the sidecar `.cue`, falling back to the `CUESHEET` Vorbis comment of the FLAC.
 - Resolves every track to an exact sample range, taking the last track's end from the FLAC
@@ -34,15 +75,9 @@ being seeded, so splitting it would double the storage.
   could not be read is skipped whole — nothing is removed, so an I/O error never costs play counts
   or favourites.
 
-## Requirements
-
-- Jellyfin 12.1 (`targetAbi 12.1.0.0`, built against Jellyfin.Controller / Jellyfin.Model 12.1.0).
-- FLAC. Other single-file containers (`.ape`, `.wv`, `.tak`) are not sliceable by this plugin
-  and are left alone.
-
 ## Known limits
 
-- **Boundaries are frame-granular, cue boundaries are not.** A FLAC frame is typically 4096
+- **FLAC boundaries are frame-granular.** A FLAC frame is typically 4096
   samples (~93 ms at 44.1 kHz); a CD frame is 588 samples. They never line up. The cut is
   rounded to a whole frame, and the configuration decides which way: never lose audio of the
   track (default, may leak up to one frame of a neighbour at the head), or never leak a
@@ -80,17 +115,14 @@ Dashboard → Plugins → CUE Sheets.
 | Force encoding | Skip detection entirely, for a library where detection gets it wrong. |
 | Slice URL lifetime | How long a signed playback URL stays valid. |
 
-## Install
+## Build and test
 
-Add the repository in Dashboard → Plugins → Repositories:
+With the .NET 10 SDK, run `dotnet test Jellyfin.Plugin.Cue.slnx -c Release`.
+On Linux x64, `bash tests/linux.sh` downloads checksum-pinned Jellyfin and FFmpeg
+archives and runs the integration suite. On other platforms, set `JELLYFIN` and
+`FFMPEG` to the server and encoder executables and run `python3 tests/e2e.py`.
 
-    https://jellyfin.ohcs.io/manifest.json
-
-then install **CUE Sheets** from the catalogue and restart Jellyfin.
-
-## Build
-
-    dotnet test Jellyfin.Plugin.Cue.slnx -c Release
-    jprm plugin build . -o artifacts
-
-Releases are cut by pushing a tag `v<version>` that equals the `version` in `build.yaml`.
+The test starts a temporary loopback-only server, creates a Music library and checks
+six virtual tracks, stable IDs on rebuild, playback through Jellyfin, byte ranges
+and decoded sample continuity. FFmpeg generates all inputs from deterministic pink
+noise at runtime. No recordings or external audio downloads are needed.

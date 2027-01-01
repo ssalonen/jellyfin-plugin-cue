@@ -1,4 +1,5 @@
 """Start a disposable Jellyfin instance and verify tracks using generated test signals."""
+import array
 import json
 import os
 from pathlib import Path
@@ -9,7 +10,7 @@ import subprocess
 import tempfile
 import time
 from urllib.request import Request, urlopen
-from urllib.error import HTTPError, URLError
+from urllib.error import URLError
 
 ffmpeg = os.path.abspath(shutil.which(os.environ.get("FFMPEG", "ffmpeg")))
 server = os.path.abspath(shutil.which(os.environ.get("JELLYFIN", "jellyfin")))
@@ -69,10 +70,12 @@ def verify(root):
     auth += ', Token="' + login["AccessToken"] + '"'
     call("/Library/VirtualFolders?name=Audio&collectionType=music&refreshLibrary=true",
          {"LibraryOptions": {"PathInfos": [{"Path": str(root / "music")}],
-                             "EnableRealtimeMonitor": False, "EnableInternetProviders": False}})
+                             "EnableRealtimeMonitor": False, "EnableInternetProviders": False,
+                             "TypeOptions": [{"Type": kind, "MetadataFetchers": [], "ImageFetchers": []}
+                                             for kind in ("MusicArtist", "MusicAlbum", "Audio")]}})
     def items():
         return call("/Items?Recursive=true&IncludeItemTypes=Audio&Fields=Path,MediaSources")["Items"]
-    for _ in range(40):
+    for _ in range(90):
         if _ == 4:
             call("/Library/Refresh", {})
         tracks = items()
@@ -108,7 +111,6 @@ def verify(root):
                 str(root / "music" / "Signal Lab" / name / "mix.mp3"), "-f", "s16le", "pipe:1"])
             decoded = b"".join(map(pcm, chunks))
             assert len(decoded) == len(reference), (len(decoded), len(reference))
-            import array
             assert max(abs(a-b) for a,b in zip(array.array("h", reference), array.array("h", decoded))) <= 1
 
 with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:

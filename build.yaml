@@ -1,19 +1,16 @@
 ---
 name: "CUE Sheets"
 guid: "f12544fc-fe6d-4865-94c2-3dd95876adbc"
-version: "2.0.0.0"
+version: "2.1.0.0"
 targetAbi: "12.1.0.0"
 framework: "net10.0"
 overview: "Play single-file CUE albums as individual tracks without splitting the audio"
 description: >
-  Reads the .cue sheet next to a single large FLAC image and presents the album as individual
-  tracks. The audio file is never split, copied or rewritten: each track is served as a byte
-  range of the original FLAC, with a synthesized header, so playback costs no transcode and
-  no extra disk. The image file itself is hidden from the library so the album does not also
-  show one hour-long track.
+  Presents one MP3 or FLAC recording and a CUE sheet as separate tracks.
+  Uses temporary FLAC output when MP3 frames cannot be copied independently.
 category: "Music"
-owner: "OpenHades"
+owner: "ssalonen"
 artifacts:
 - "Jellyfin.Plugin.Cue.dll"
 changelog: >
-  Jellyfin 12.1.
+  Add MP3 support and generated end-to-end tests.

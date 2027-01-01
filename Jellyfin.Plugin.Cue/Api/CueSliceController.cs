@@ -23,6 +23,7 @@ namespace Jellyfin.Plugin.Cue.Api;
 [Route(CueSliceRoutes.Base)]
 public class CueSliceController : ControllerBase
 {
+    private static readonly SemaphoreSlim DecodeSlots = new(2, 2);
     private readonly CueSheetStore _store;
     private readonly IMediaEncoder _encoder;
     private readonly SliceTokenSigner _signer;
@@ -50,7 +51,7 @@ public class CueSliceController : ControllerBase
     /// <response code="200">The track audio.</response>
     /// <response code="403">The token is not valid.</response>
     /// <response code="404">The audio file is gone.</response>
-    /// <returns>The track audio as a FLAC stream.</returns>
+    /// <returns>The track audio as a FLAC or MP3 stream.</returns>
     [HttpGet(CueSliceRoutes.Stream + "/{token}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
@@ -122,6 +123,19 @@ public class CueSliceController : ControllerBase
             return File(new FlacSliceStream([], file, plan), "audio/mpeg", enableRangeProcessing: true);
         }
 
+        await DecodeSlots.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await DecodeAsync(slice, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            DecodeSlots.Release();
+        }
+    }
+
+    private async Task<ActionResult> DecodeAsync(SliceToken slice, CancellationToken cancellationToken)
+    {
         // Decode from the beginning to preserve the bit reservoir and filterbank state.
         // A seekable temporary output lets FFmpeg finalize STREAMINFO before HTTP range requests.
         var path = Path.GetTempFileName();

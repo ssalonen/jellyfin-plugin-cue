@@ -89,7 +89,9 @@ internal sealed class Mp3Index
                     index._canCopy = false;
                     trim = Samples;
                     var flags = tag[7];
-                    var encoder = 8 + ((flags & 1) * 4) + ((flags & 2) * 2) + ((flags & 4) * 25) + ((flags & 8) / 2);
+                    // Skip the optional frame count, byte count, seek table and quality.
+                    var encoder = 8 + ((flags & 1) != 0 ? 4 : 0) + ((flags & 2) != 0 ? 4 : 0)
+                        + ((flags & 4) != 0 ? 100 : 0) + ((flags & 8) != 0 ? 4 : 0);
                     if (tag.Length >= encoder + 24 && (tag[encoder..].StartsWith("LAME"u8) || tag[encoder..].StartsWith("Lav"u8)))
                     {
                         var gap = tag[(encoder + 21)..];
