@@ -17,7 +17,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     /// <summary>
     /// The plugin name.
     /// </summary>
-    public const string PluginName = "CUE Sheets";
+    public const string PluginName = "CUE Sheets – MP3 & FLAC";
 
     /// <summary>
     /// Initializes a new instance of the <see cref="Plugin"/> class.
@@ -34,7 +34,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     public override string Name => PluginName;
 
     /// <inheritdoc />
-    public override Guid Id => Guid.Parse("f12544fc-fe6d-4865-94c2-3dd95876adbc");
+    public override Guid Id => Guid.Parse("4763a32a-192b-49ec-8404-9e4b7c74c974");
 
     /// <inheritdoc />
     public override string Description => "Plays single-file CUE albums as individual tracks without splitting the audio.";

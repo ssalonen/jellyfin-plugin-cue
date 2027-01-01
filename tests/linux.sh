@@ -15,3 +15,4 @@ export JELLYFIN="$tools/jellyfin/jellyfin"
 FFMPEG=$(find "$tools" -name ffmpeg -type f -print -quit)
 export FFMPEG
 python3 tests/e2e.py
+python3 tests/catalog.py

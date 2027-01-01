@@ -1,5 +1,6 @@
 """Start a disposable Jellyfin instance and verify tracks using generated test signals."""
 import array
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -139,7 +140,7 @@ def pcm(path):
     return subprocess.check_output([ffmpeg, "-v", "error", "-i", str(path),
                                     "-f", "s16le", "pipe:1"])
 
-def verify(root, albums):
+def startup():
     global auth
     for _ in range(120):
         try:
@@ -162,11 +163,18 @@ def verify(root, albums):
     call("/Startup/Complete", {})
     login = call("/Users/AuthenticateByName", dict(Username="tester", Pw=password))
     auth += ', Token="' + login["AccessToken"] + '"'
+    return login
+
+def add_library(root):
     call("/Library/VirtualFolders?name=Audio&collectionType=music&refreshLibrary=true",
          {"LibraryOptions": {"PathInfos": [{"Path": str(root / "music")}],
                              "EnableRealtimeMonitor": False, "EnableInternetProviders": False,
                              "TypeOptions": [{"Type": kind, "MetadataFetchers": [], "ImageFetchers": []}
                                              for kind in ("MusicArtist", "MusicAlbum", "Audio")]}})
+
+def verify(root, albums):
+    login = startup()
+    add_library(root)
     def items():
         return call("/Items?Recursive=true&IncludeItemTypes=Audio&Fields=Path,MediaSources")["Items"]
     expected = sum(len(refs) for _, _, _, refs, _ in albums)
@@ -301,14 +309,8 @@ def verify_albums(root, items, albums):
     assert snapshot() == initial
     rebuild(0)
 
-with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
-    root = Path(tmp).resolve()
-    plugins = root / "data/plugins/Cue"
-    plugins.mkdir(parents=True)
-    shutil.copy(dll, plugins)
-    music = root / "music/Signal Lab"
-    albums = [generate(music / case[0], *case) for case in cases]
-    albums.extend(concatenate(root, music / case[0], *case) for case in joins)
+def configure(root):
+    global base
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -319,13 +321,17 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
 <LocalNetworkAddresses><string>127.0.0.1</string></LocalNetworkAddresses>
 <EnableRemoteAccess>false</EnableRemoteAccess><AutoDiscovery>false</AutoDiscovery>
 </NetworkConfiguration>""")
-    with (root / "output").open("w") as log:
+
+@contextmanager
+def running(root):
+    global proc
+    with (root / "output").open("a") as log:
         proc = subprocess.Popen([server, "--nowebclient", "--datadir", str(root/"data"),
             "--configdir", str(root/"config"), "--cachedir", str(root/"cache"),
             "--logdir", str(root/"logs"), "--ffmpeg", str(Path(ffmpeg).resolve())],
             cwd=root, stdout=log, stderr=subprocess.STDOUT)
         try:
-            verify(root, albums)
+            yield
         except Exception:
             print((root/"output").read_text()[-3500:])
             raise
@@ -336,3 +342,16 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
+        root = Path(tmp).resolve()
+        plugins = root / "data/plugins/Cue"
+        plugins.mkdir(parents=True)
+        shutil.copy(dll, plugins)
+        music = root / "music/Signal Lab"
+        albums = [generate(music / case[0], *case) for case in cases]
+        albums.extend(concatenate(root, music / case[0], *case) for case in joins)
+        configure(root)
+        with running(root):
+            verify(root, albums)

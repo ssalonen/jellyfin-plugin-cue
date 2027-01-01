@@ -2,6 +2,7 @@ name: Jellyfin CUE
 on:
   push:
     branches: [main]
+    tags: ['v*']
   workflow_dispatch:
   pull_request:
 permissions:
@@ -17,11 +18,59 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.x
+      - name: Apply release version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: python3 scripts/version.py "$GITHUB_REF_NAME"
+      - name: Build older same-ID fixture for the updater
+        run: |
+          dotnet build Jellyfin.Plugin.Cue -c Release -o artifacts/previous \
+            -p:Version=2.5.0.0 -p:AssemblyVersion=2.5.0.0 -p:FileVersion=2.5.0.0
       - run: dotnet test Jellyfin.Plugin.Cue.slnx -c Release
-      - name: Smoke test generated MP3s, tagged joins and targeted album updates on disposable Jellyfin
+      - name: Package tested plugin and prepare catalog
+        run: python3 scripts/package.py
+      - name: Smoke test generated MP3s, album updates, catalog install and upgrade on disposable Jellyfin
         run: bash tests/linux.sh
       - uses: actions/upload-artifact@v6
         with:
           name: Jellyfin.Plugin.Cue
           path: Jellyfin.Plugin.Cue/bin/Release/net10.0/Jellyfin.Plugin.Cue.dll
           if-no-files-found: error
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release
+          path: artifacts/release/
+          if-no-files-found: error
+  publish:
+    needs: verify
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'ssalonen/jellyfin-plugin-cue'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency: publish-cue
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+      - uses: actions/download-artifact@v7
+        with:
+          name: release
+          path: artifacts/release
+      - name: Publish verified ZIP and update the repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 scripts/version.py "$GITHUB_REF_NAME"
+          cd artifacts/release
+          sha256sum --check *.sha256
+          gh release create "$GITHUB_REF_NAME" --verify-tag --latest --generate-notes \
+            --title "CUE Sheets ${GITHUB_REF_NAME#v}" --notes-file notes.md *.zip *.sha256
+          cd ../..
+          cp artifacts/release/manifest.json manifest.json
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add manifest.json Directory.Build.props build.yaml
+          git commit -m "Publish CUE Sheets $GITHUB_REF_NAME in the Jellyfin catalog"
+          git push origin HEAD:main

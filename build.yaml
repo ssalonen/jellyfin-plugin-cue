@@ -1,7 +1,7 @@
 ---
-name: "CUE Sheets"
-guid: "f12544fc-fe6d-4865-94c2-3dd95876adbc"
-version: "2.5.0.0"
+name: "CUE Sheets – MP3 & FLAC"
+guid: "4763a32a-192b-49ec-8404-9e4b7c74c974"
+version: "2.5.1.0"
 targetAbi: "12.2.0.0"
 framework: "net10.0"
 overview: "Play single-file CUE albums as individual tracks without splitting the audio"
@@ -13,4 +13,4 @@ owner: "ssalonen"
 artifacts:
 - "Jellyfin.Plugin.Cue.dll"
 changelog: >
-  Recalculate artist lists and duration only on unlocked albums whose CUE tracks changed.
+  Adds catalog installation and updates with a separate plugin ID. Remove the old CUE plugin before installing this fork.

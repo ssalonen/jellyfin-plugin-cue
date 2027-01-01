@@ -4,17 +4,44 @@
 
 This fork of [OpenHades CUE Sheets](https://gitlab.openhades.com/jellyfin/jellyfin-plugin-cue)
 adds virtual tracks for single-file MP3 albums. Jellyfin indexes each track separately while
-the original recording stays intact. The plugin targets Jellyfin 12.1 and runs end-to-end
-tests on 12.4.
+the original recording stays intact. The catalog targets Jellyfin 12.2 or newer.
+Integration tests use Jellyfin 12.4.
 
 ## Install
 
-1. Download the plugin ZIP from the [latest release](https://github.com/ssalonen/jellyfin-plugin-cue/releases/latest).
-2. Stop Jellyfin. Put the extracted DLL in a subdirectory of the server's plugins folder.
-   This fork shares the upstream plugin ID. Keep just one copy installed and check that
-   automatic updates from the upstream catalog won't replace it.
-3. Restart Jellyfin. In a Music library, use a separate folder for each album.
-   Scan the library, then run **Rebuild cue tracks** if needed.
+If you already use another CUE plugin or this fork through 2.5.0.0, complete
+[the migration steps](#migration) first.
+
+1. Open **Dashboard → Plugins → Repositories** and add a repository named `ssalonen CUE`.
+2. Paste this URL and save.
+
+   ```text
+   https://raw.githubusercontent.com/ssalonen/jellyfin-plugin-cue/main/manifest.json
+   ```
+
+3. Open **Catalog**, select **CUE Sheets – MP3 & FLAC** by **ssalonen**, and click **Install**.
+4. Restart Jellyfin. Scan the Music library, then run **Rebuild cue tracks** if needed.
+
+Keep the repository enabled for Jellyfin's **Update Plugins** scheduled task.
+Restart Jellyfin after updates. For manual installation, extract the DLL from the
+[release ZIP](https://github.com/ssalonen/jellyfin-plugin-cue/releases/latest)
+into its own plugin directory while Jellyfin is stopped.
+
+## Migration
+
+Version 2.5.1.0 introduced a separate plugin ID. Jellyfin cannot update older
+installs to this ID automatically. Both plugins use the same assembly and routes,
+so keep only one installed.
+
+1. Back up your Jellyfin configuration and database, then stop Jellyfin.
+2. Move the old CUE plugin directory (including its DLL and any plugin metadata)
+   outside the plugins directory. Leave the XML settings in `plugins/configurations`
+   and keep the music files and CUE sheets in place. Do not run **Remove all**.
+3. Start Jellyfin and [install from the catalog](#install). Restart before scanning.
+4. Check the plugin settings and scan the library. Existing track IDs are derived
+   from the audio file path and track number, so leave those unchanged.
+
+## Music folders
 
 For example, place `mix.mp3` and `mix.cue` together under `Music/Artist/Mix/`.
 The sheet must reference the adjacent MP3 by filename.
@@ -127,7 +154,7 @@ between parts. One CUE frame is 1/75 of a second.
 
 ## Configuration
 
-Dashboard → Plugins → CUE Sheets.
+Dashboard → Plugins → CUE Sheets – MP3 & FLAC.
 
 | Setting | Meaning |
 | --- | --- |
@@ -143,12 +170,25 @@ Dashboard → Plugins → CUE Sheets.
 
 ## Build and test
 
-With the .NET 10 SDK, run `dotnet test Jellyfin.Plugin.Cue.slnx -c Release`.
-On Linux x64, `bash tests/linux.sh` downloads checksum-pinned Jellyfin and FFmpeg
-archives and runs the integration suite. On other platforms, set `JELLYFIN` and
-`FFMPEG` to the server and encoder executables and run `python3 tests/e2e.py`.
+With the .NET 10 SDK, Python 3 and Ruby, run these commands from the repository root.
 
-GitHub Actions runs the smoke test on pushes to main, pull requests and manual runs.
+```sh
+dotnet build Jellyfin.Plugin.Cue -c Release -o artifacts/previous \
+  -p:Version=2.5.0.0 -p:AssemblyVersion=2.5.0.0 -p:FileVersion=2.5.0.0
+dotnet test Jellyfin.Plugin.Cue.slnx -c Release
+python3 scripts/package.py
+bash tests/linux.sh
+```
+
+The Linux x64 script fetches checksum-pinned Jellyfin and FFmpeg archives.
+On other platforms set `JELLYFIN` and `FFMPEG` to the server and encoder executables
+and run `python3 tests/e2e.py` and `python3 tests/catalog.py` instead of the shell script.
+
+The catalog test serves the ZIPs on loopback. It installs a synthetic older build
+with the new ID, runs Jellyfin's scheduled plugin updater and checks settings,
+track IDs and playback after a restart. The fixture is never published.
+
+GitHub Actions runs on pushes to main, release tags, pull requests and manual runs.
 It starts a disposable loopback-only Jellyfin instance with the built plugin and a
 new Music library. FFmpeg generates seeded pink noise for each case.
 
@@ -186,3 +226,12 @@ applies only the outer trims, and compares each exact CUE interval. Range reques
 start before, on and after a join. No recordings are downloaded.
 
 On macOS, the same test also checks each track’s decoded sample count with Core Audio via `afconvert`.
+
+## Publishing
+
+Push a new four-part version tag (for example `v2.5.2.0`) at the current tip of
+`main` in the public fork. Keep main unchanged until publication finishes.
+The release workflow applies the tag version, tests the package, publishes the
+ZIP and SHA-256 checksum, and commits the catalog and version metadata to main.
+The manifest retains older compatible versions and includes Jellyfin's required
+package checksum. Only the tag publish job has write access.
