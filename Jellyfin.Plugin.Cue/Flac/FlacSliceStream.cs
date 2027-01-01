@@ -4,13 +4,13 @@ using System.IO;
 namespace Jellyfin.Plugin.Cue.Flac;
 
 /// <summary>
-/// A seekable, read-only stream over a synthesized FLAC header followed by a byte range of a file.
+/// A seekable, read-only stream over a synthesized header followed by mapped audio bytes.
 /// </summary>
 public sealed class FlacSliceStream : Stream
 {
     private readonly byte[] _header;
     private readonly Stream _source;
-    private readonly FlacSliceLayout? _layout;
+    private readonly ISliceLayout? _layout;
     private readonly long _sourceStart;
     private readonly long _sourceLength;
     private long _position;
@@ -21,8 +21,8 @@ public sealed class FlacSliceStream : Stream
     /// <param name="header">The header to serve first.</param>
     /// <param name="source">A readable, seekable stream over the file.</param>
     /// <param name="plan">The byte range of the file to serve.</param>
-    /// <param name="layout">The renumbered frames, or null to copy the bytes as they are.</param>
-    public FlacSliceStream(byte[] header, Stream source, FlacSlicePlan plan, FlacSliceLayout? layout = null)
+    /// <param name="layout">The logical byte layout, or null to copy the bytes as they are.</param>
+    public FlacSliceStream(byte[] header, Stream source, FlacSlicePlan plan, ISliceLayout? layout = null)
     {
         ArgumentNullException.ThrowIfNull(header);
         ArgumentNullException.ThrowIfNull(source);

@@ -14,7 +14,7 @@ namespace Jellyfin.Plugin.Cue.Flac;
 /// length classes, so the served bytes no longer line up with the file and this map is what translates
 /// between them.
 /// </remarks>
-public sealed class FlacSliceLayout
+public sealed class FlacSliceLayout : ISliceLayout
 {
     private const int WindowLength = 1024 * 1024;
     private const int MaxFrameLength = 256 * 1024;

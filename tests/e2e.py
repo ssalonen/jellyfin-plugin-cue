@@ -45,7 +45,7 @@ def generate(folder, name, rate, channels, args):
     data = pcm(folder / "mix.mp3")
     return album(folder, name, rate, channels, [data[:cut], data[cut:]])
 
-def album(folder, name, rate, channels, references):
+def album(folder, name, rate, channels, references, runs=None):
     lines = ['PERFORMER "Signal Lab"', f'TITLE "{name}"', 'FILE "mix.mp3" MP3']
     position = 0
     for i, data in enumerate(references, 1):
@@ -54,7 +54,7 @@ def album(folder, name, rate, channels, references):
                       f'    INDEX 01 00:{seconds:02}:{frame:02}'])
         position += len(data) // (channels * 2)
     (folder / "mix.cue").write_text("\n".join(lines) + "\n")
-    return name, rate, channels, references
+    return name, rate, channels, references, runs
 
 # Assemble bytes directly. A muxer could rewrite or discard inner Xing/Info tags.
 joins = [
@@ -64,9 +64,15 @@ joins = [
     ("Across joins", [128, None, 320], False, False),
     ("Repeated Xing", [None, None, 128], True, False),
     ("Repeated ID3", [128, None, None], True, True),
+    ("Span Xing", [None, 128, None], True, False, [65, 455]),
+    ("Span ID3", [128, None, 320, None], True, True, [102, 333, 607]),
+    ("Near join", [None, 128, None], True, True, [188, 189, 378]),
+    ("ID3 only", [128, None, 320], False, True, [67, 457]),
 ]
 
-def concatenate(root, folder, name, modes, tagged, id3):
+def concatenate(root, folder, name, modes, tagged, id3, cuts=None):
+    runs = []
+    leading = trailing = 0
     folder.mkdir(parents=True)
     parts, decoded = [], []
     for i, bitrate in enumerate(modes):
@@ -82,17 +88,41 @@ def concatenate(root, folder, name, modes, tagged, id3):
         if tagged:
             assert (b"Info" if bitrate else b"Xing") in data[:512]
         # Verify the actual audio frame sizes, excluding any tag frame.
-        packets = subprocess.check_output([str(Path(ffmpeg).with_name("ffprobe")), "-v", "error",
-            "-show_entries", "packet=size", "-of", "csv=p=0", str(path)], text=True)
-        rates = {round(int(line.split(",")[0]) * 44100 / 144000)
-                 for line in packets.splitlines() if line and line[0].isdigit()}
+        packets = json.loads(subprocess.check_output([
+            str(Path(ffmpeg).with_name("ffprobe")), "-v", "error", "-show_packets",
+            "-show_entries", "packet=pos,size:packet_side_data=skip_samples,discard_padding",
+            "-of", "json", str(path)]))["packets"]
+        rates = {round(int(packet["size"]) * 44100 / 144000) for packet in packets}
+        runs.append(b"".join(data[int(packet["pos"]):int(packet["pos"])+int(packet["size"])]
+                             for packet in packets))
+        if tagged:
+            if i == 0:
+                leading = packets[0]["side_data_list"][0]["skip_samples"]
+                first_join = len(packets) * 1152 - leading
+            trailing = packets[-1]["side_data_list"][0]["discard_padding"]
         assert (rates == {bitrate} if bitrate else len(rates) > 1), (name, rates)
         parts.append(data)
         decoded.append(pcm(path))
 
     original = folder / "mix.mp3"
     original.write_bytes(b"".join(parts))
-    if not tagged:
+    if tagged or id3:
+        # Independent oracle: decode ffprobe's audio packets in a single pass.
+        # Keep every internal sample, trimming only the album's outermost edges.
+        raw = root / f"{name}-packets.mp3"
+        raw.write_bytes(b"".join(runs))
+        continuous = pcm(raw)
+        data = continuous[leading * 4:len(continuous) - trailing * 4]
+        if tagged:
+            assert len(data) > sum(map(len, decoded)), name
+        if name == "Near join":
+            assert cuts[0] * 588 < first_join < cuts[1] * 588
+        if cuts is None:
+            # Keep the CUE sheets from the original repeated-header regression cases.
+            cuts = [round(sum(map(len, decoded[:n])) / (588 * 4)) for n in range(1, len(parts))]
+        points = [0, *(cut * 588 * 4 for cut in cuts), len(data)]
+        decoded = [data[a:b] for a, b in zip(points, points[1:])]
+    else:
         # Without gapless tags an MP3 player sees one continuous decoder timeline.
         data = pcm(original)
         assert len(data) == sum(map(len, decoded))
@@ -103,7 +133,7 @@ def concatenate(root, folder, name, modes, tagged, id3):
             cut = round(len(decoded[0]) / (588 * 4)) * 588 * 4
             assert cut == len(decoded[0]), "The bitrate change must coincide with the CUE"
         decoded = [data[:cut], data[cut:]]
-    return album(folder, name, 44100, 2, decoded)
+    return album(folder, name, 44100, 2, decoded, runs)
 
 def pcm(path):
     return subprocess.check_output([ffmpeg, "-v", "error", "-i", str(path),
@@ -139,7 +169,7 @@ def verify(root, albums):
                                              for kind in ("MusicArtist", "MusicAlbum", "Audio")]}})
     def items():
         return call("/Items?Recursive=true&IncludeItemTypes=Audio&Fields=Path,MediaSources")["Items"]
-    expected = sum(len(refs) for _, _, _, refs in albums)
+    expected = sum(len(refs) for _, _, _, refs, _ in albums)
     for _ in range(90):
         if _ == 4:
             call("/Library/Refresh", {})
@@ -152,9 +182,11 @@ def verify(root, albums):
     ids = {t["Name"]: t["Id"] for t in tracks}
     assert call("/CueSheets/Rebuild", {})["Failed"] == 0
     assert ids == {t["Name"]: t["Id"] for t in items()}
-    for name, rate, channels, references in albums:
+    for name, rate, channels, references, runs in albums:
         original = root / "music" / "Signal Lab" / name / "mix.mp3"
         source = original.read_bytes()
+        audio = b"".join(runs) if runs else source
+        joins_checked = set()
         for part, reference in enumerate(references, 1):
             uid = ids[f"{name} {part}"]
             info = call("/Items/" + uid + "/PlaybackInfo?UserId=" + login["User"]["Id"])
@@ -170,9 +202,22 @@ def verify(root, albums):
             middle = len(data) // 2
             assert call(path, raw=True, headers={"Range": f"bytes={middle}-"}) == data[middle:]
             # Only the two prefix frames are synthesized. All remaining bytes must
-            # be an unmodified contiguous region of the generated MP3.
+            # match the original MPEG packets in sequence, excluding tags.
             header = 2 * (144000 * 320 // rate)
-            assert len(data) > header and data[header:] in source
+            offset = audio.find(data[header:])
+            assert len(data) > header and offset >= 0, (name, part)
+            assert int.from_bytes(data[(21 if channels == 1 else 36)+12:][:4], "big") == len(data)
+            if name == "Near join" and part == 2:
+                # The one-CD-frame track must straddle the restart itself.
+                assert offset < len(runs[0]) < offset + len(data) - header
+            if runs:
+                for n in range(1, len(runs)):
+                    join = header + sum(map(len, runs[:n])) - offset
+                    if header < join < len(data):
+                        for start in (join - 17, join, join + 1):
+                            section = call(path, raw=True, headers={"Range": f"bytes={start}-{start+63}"})
+                            assert section == data[start:start+64], (name, part, join, start)
+                        joins_checked.add(n)
             output = root / f"{name}-{part}.mp3"
             output.write_bytes(data)
             decoded = pcm(output)
@@ -187,6 +232,8 @@ def verify(root, albums):
                 with wave.open(str(wav)) as native:
                     assert native.getnframes() * channels * 2 == len(decoded), (name, part, native.getnframes())
             print(name, part, rate, channels, "MP3", len(data), len(decoded), flush=True)
+        if name in ("Span Xing", "Span ID3", "ID3 only"):
+            assert len(joins_checked) == len(runs) - 1, (name, joins_checked)
         assert source == original.read_bytes()
 
 with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:

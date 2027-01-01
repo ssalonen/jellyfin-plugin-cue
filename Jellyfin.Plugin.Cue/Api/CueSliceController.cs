@@ -76,7 +76,7 @@ public class CueSliceController : ControllerBase
                     return NotFound();
                 }
 
-                return File(new FlacSliceStream(track.Prefix, file, track.Range), "audio/mpeg", enableRangeProcessing: true);
+                return File(new FlacSliceStream(track.Prefix, file, track.Range, track.Layout), "audio/mpeg", enableRangeProcessing: true);
             }
 
             var metadata = FlacReader.Read(file);

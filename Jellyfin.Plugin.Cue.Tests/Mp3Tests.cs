@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using Jellyfin.Plugin.Cue.Cue;
 using Jellyfin.Plugin.Cue.Library;
+using Jellyfin.Plugin.Cue.Flac;
 using Jellyfin.Plugin.Cue.Mp3;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -75,10 +76,10 @@ public sealed class Mp3Tests
     [InlineData(-294)]
     [InlineData(0)]
     [InlineData(294)]
-    public void TaggedJoinRestartsDecoderAndSnapsWithinHalfACueFrame(int delta)
+    [InlineData(1500)]
+    public void TaggedJoinPreservesCutAndOriginalFrames(int delta)
     {
         var frames = Frames();
-        frames[^1] = 123;
         var tag = frames[..417];
         "Xing"u8.CopyTo(tag.AsSpan(36));
         byte[] data = [.. frames, .. tag, .. frames];
@@ -86,23 +87,38 @@ public sealed class Mp3Tests
         var index = Mp3Index.Read(source)!;
         Assert.Equal(6912, index.Total);
         var cut = 3456 + delta;
-        var tracks = index.Align([new CueTrackBoundary(1, 0, cut), new CueTrackBoundary(2, cut, index.Total)])!;
-        Assert.Equal(3456, tracks[0].EndSample);
-        Assert.Equal(3456, tracks[1].StartSample);
-        var slices = index.Plan(source, tracks);
-        Assert.Equal(frames.Length, slices[0].Range.EndOffset);
-        Assert.Equal(frames.Length + tag.Length, slices[3456].Range.StartOffset);
-        Assert.Equal(0, slices[3456].Prefix[^1]);
+        var slices = index.Plan(source, [new CueTrackBoundary(1, 0, cut), new CueTrackBoundary(2, cut, index.Total)]);
+        Assert.Equal(cut, slices[0].Range.SampleCount);
+        Assert.Equal(index.Total - cut, slices[cut].Range.SampleCount);
+        var second = slices[cut];
+        using var stream = new FlacSliceStream(second.Prefix, source, second.Range, second.Layout);
+        stream.Position = second.Prefix.Length;
+        using var body = new MemoryStream();
+        stream.CopyTo(body);
+        var start = delta < 0 ? 417 : delta < 1152 ? 835 : frames.Length;
+        byte[] expected = [.. frames[start..], .. frames];
+        Assert.Equal(expected, body.ToArray());
     }
 
     [Fact]
-    public void RejectsUnalignedInternalHeadersAndTruncatedId3()
+    public void ReadsAcrossSeveralTagHolesAndRejectsTruncatedId3()
     {
         byte[] id3 = [.. "ID3"u8, 3, 0, 0, 0, 0, 0, 1, 0];
-        using var source = new MemoryStream([.. Frames(), .. id3, .. Frames()]);
+        byte[] footer = [.. "TAG"u8, .. new byte[125]];
+        using var source = new MemoryStream([.. Frames(), .. footer, .. id3, .. Frames(), .. id3, .. Frames()]);
         var index = Mp3Index.Read(source)!;
-        Assert.Null(index.Align([new CueTrackBoundary(1, 0, index.Total)]));
-        Assert.Null(index.Align([new CueTrackBoundary(1, 0, 3751), new CueTrackBoundary(2, 3751, index.Total)]));
+        var slice = index.Plan(source, [new CueTrackBoundary(1, 0, index.Total)])[0];
+        using var stream = new FlacSliceStream(slice.Prefix, source, slice.Range, slice.Layout);
+        byte[] expected = [.. Frames(), .. Frames(), .. Frames()];
+        Assert.Equal(slice.Prefix.Length + expected.Length, stream.Length);
+        foreach (var position in new[] { 2504, 1251, 0, 1252, 2503 })
+        {
+            stream.Seek(slice.Prefix.Length + position, SeekOrigin.Begin);
+            var buffer = new byte[100];
+            stream.ReadExactly(buffer);
+            Assert.Equal(expected[position..(position + buffer.Length)], buffer);
+        }
+
         using var broken = new MemoryStream([.. Frames(), .. id3[..^1]]);
         Assert.Null(Mp3Index.Read(broken));
     }

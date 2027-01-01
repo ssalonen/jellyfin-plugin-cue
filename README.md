@@ -53,16 +53,20 @@ after changing this setting.
 
 ### Concatenated MP3s
 
-Bitrate can change at a cut or inside a track. The MPEG-1 sample rate and channel
-count must stay constant. Plain frames without segment headers share one timeline,
-including any silence already encoded at the joins.
+A CUE track can start or end anywhere on the recording's timeline, including
+inside a tagged segment or across multiple joins. Bitrate may change within a
+track. Keep the MPEG-1 sample rate and channel count constant.
 
-For separately tagged recordings, place a CUE cut at each internal ID3v2 or
-Xing/Info header. Use the cumulative decoded duration of the segments, excluding
-encoder delay and padding where recorded. The plugin snaps cuts within half a
-CUE frame (about 6.7 ms) to the exact join. It starts a fresh bit reservoir there.
-If one virtual track would span a tagged restart, the plugin leaves the original
-file visible. A single MP3 gapless header can trim only the ends of a track.
+The plugin skips ID3v1, ID3v2 and Xing/Info metadata and streams the original
+MPEG audio frames in order. It honors the first segment's initial delay and the
+last segment's end padding when available. It keeps internal delay, padding and
+silence. The per-track Xing seek table and HTTP ranges count only bytes served
+to the player. There is no temporary assembled audio file.
+
+**Upgrading from 2.3** — Rescan and rebuild cue tracks. Cuts no longer snap to
+encoder joins. A sheet timed by adding separately trimmed track lengths may now
+place later cuts early. Use times from the continuous audio, including any silence
+between parts. One CUE frame is 1/75 of a second.
 
 ## FLAC playback and library behavior
 
@@ -147,7 +151,7 @@ new Music library. FFmpeg generates seeded pink noise for each case.
 | HighRate | 48 kHz | stereo | 320 kb/s CBR, Info |
 | Average | 48 kHz | stereo | 96 kb/s ABR |
 
-Six more albums concatenate independently generated stereo MP3s at 44.1 kHz.
+Ten more albums concatenate independently generated stereo MP3s at 44.1 kHz.
 The test verifies frame bitrates with ffprobe, then joins the files byte for byte.
 
 | Case | What it checks |
@@ -156,13 +160,19 @@ The test verifies frame bitrates with ffprobe, then joins the files byte for byt
 | VBR → 128 kb/s CBR | Cut on the reverse change |
 | 128 → 320 kb/s CBR | Cut between two constant bitrates |
 | 128 kb/s CBR → VBR → 320 kb/s CBR | Both changes inside one virtual track |
-| Xing → Xing → Info | Independent encoder delay and padding without ID3 |
+| Xing → Xing → Info | Cumulative timing with repeated gapless headers |
 | Info → Xing → Xing | Each part carries its own ID3v2 tag |
+| Xing with arbitrary cuts | Two joins inside the same track |
+| ID3v2 plus Xing/Info | Cuts inside four sections with three bitrate changes |
+| Cut next to a join | One CD frame straddling a tagged join |
+| ID3v2 alone | Metadata between raw frames without any Xing header |
 
-The test checks 26 tracks, stable IDs on rebuild, Jellyfin playback, durations,
+The test checks 40 tracks, stable IDs on rebuild, Jellyfin playback, durations,
 HTTP ranges, unchanged compressed frames and exact decoded sample counts. It
 compares every track against its reference within one 16-bit PCM unit. For raw
-joins the reference is the continuous decode. For tagged joins each part is
-decoded separately before concatenation. No recordings are downloaded.
+joins the reference is the continuous decode. For tagged joins ffprobe extracts the
+audio packet offsets independently. The test decodes those packets continuously,
+applies only the outer trims, and compares each exact CUE interval. Range requests
+start before, on and after a join. No recordings are downloaded.
 
 On macOS, the same test also checks each track’s decoded sample count with Core Audio via `afconvert`.

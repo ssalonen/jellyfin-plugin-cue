@@ -1,7 +1,7 @@
 ---
 name: "CUE Sheets"
 guid: "f12544fc-fe6d-4865-94c2-3dd95876adbc"
-version: "2.3.0.0"
+version: "2.4.0.0"
 targetAbi: "12.2.0.0"
 framework: "net10.0"
 overview: "Play single-file CUE albums as individual tracks without splitting the audio"
@@ -13,4 +13,4 @@ owner: "ssalonen"
 artifacts:
 - "Jellyfin.Plugin.Cue.dll"
 changelog: >
-  Handle concatenated MP3s with repeated ID3v2 and Xing/Info headers.
+  Stream arbitrary CUE intervals across tagged MP3 joins while retaining internal padding.
