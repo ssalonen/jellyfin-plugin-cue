@@ -18,17 +18,14 @@ public static class CueTextReader
 
     private static readonly string[] _candidates = ["shift_jis", "windows-1250", "windows-1251", "windows-1252"];
 
-    private static int _providerRegistered;
-
     /// <summary>
     /// Makes the single-byte and Japanese code pages available to <see cref="Encoding.GetEncoding(string)"/>.
     /// </summary>
     public static void RegisterCodePages()
     {
-        if (System.Threading.Interlocked.Exchange(ref _providerRegistered, 1) == 0)
-        {
-            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-        }
+        // RegisterProvider ignores duplicates. Each caller must wait for actual
+        // registration before it can look up an encoding on another thread.
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
     }
 
     /// <summary>
