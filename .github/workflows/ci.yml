@@ -1,0 +1,25 @@
+name: Jellyfin CUE
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet test Jellyfin.Plugin.Cue.slnx -c Release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Jellyfin.Plugin.Cue
+          path: Jellyfin.Plugin.Cue/bin/Release/net10.0/Jellyfin.Plugin.Cue.dll
+          if-no-files-found: error
