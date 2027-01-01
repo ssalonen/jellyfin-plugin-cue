@@ -13,7 +13,7 @@ internal sealed class Mp3Index
     private const int Samples = 1152;
     private const int DecoderDelay = 529;
     private readonly List<(long Offset, int HeaderSize)> _frames = [];
-    private int _leading;
+    private readonly List<Mp3Segment> _segments = [];
     private int _rateIndex;
 
     private Mp3Index()
@@ -32,7 +32,34 @@ internal sealed class Mp3Index
         Span<byte> frame = stackalloc byte[1441];
         ReadOnlySpan<int> rates = [44100, 48000, 32000];
         ReadOnlySpan<int> bitrates = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0];
-        long trim = 0;
+        var firstFrame = 0;
+        var leading = 0;
+        var trailing = 0;
+        bool FinishSegment(long position)
+        {
+            var count = index._frames.Count - firstFrame;
+            if (count == 0)
+            {
+                return true;
+            }
+
+            var length = ((long)count * Samples) - leading - trailing;
+            if (length <= 0)
+            {
+                return false;
+            }
+
+            index._segments.Add(new Mp3Segment(firstFrame, index.Total, index.Total + length, leading));
+            index.Total += length;
+
+            // Sentinel before any ID3/Xing bytes. The next frame belongs to a new decoder.
+            index._frames.Add((position, 0));
+            firstFrame = index._frames.Count;
+            leading = 0;
+            trailing = 0;
+            return true;
+        }
+
         long offset = 0;
         while (offset < source.Length)
         {
@@ -42,14 +69,24 @@ internal sealed class Mp3Index
             }
 
             source.ReadExactly(frame[..10]);
-            if (offset == 0 && frame[..3].SequenceEqual("ID3"u8))
+            if (frame[..3].SequenceEqual("ID3"u8))
             {
-                if ((frame[6] | frame[7] | frame[8] | frame[9]) >= 128)
+                if ((frame[6] | frame[7] | frame[8] | frame[9]) >= 128 || !FinishSegment(offset))
                 {
                     return null;
                 }
 
-                offset = 10 + (frame[6] << 21) + (frame[7] << 14) + (frame[8] << 7) + frame[9];
+                offset += 10 + (frame[6] << 21) + (frame[7] << 14) + (frame[8] << 7) + frame[9];
+                if (frame[3] == 4 && (frame[5] & 16) != 0)
+                {
+                    offset += 10;
+                }
+
+                if (offset >= source.Length)
+                {
+                    return null;
+                }
+
                 source.Position = offset;
                 continue;
             }
@@ -83,46 +120,88 @@ internal sealed class Mp3Index
             source.ReadExactly(frame[10..length]);
             var side = channels == 1 ? 21 : 36;
             index._rateIndex = rate;
-            if (index._frames.Count == 0)
+            var tag = frame[side..length];
+            if ((tag.StartsWith("Xing"u8) || tag.StartsWith("Info"u8))
+                && frame[4..side].IndexOfAnyExcept((byte)0) < 0)
             {
-                var tag = frame[side..length];
-                if (tag.StartsWith("Xing"u8) || tag.StartsWith("Info"u8))
+                if (!FinishSegment(offset))
                 {
-                    // FFmpeg skips the information frame and honors LAME gapless metadata.
-                    var flags = tag[7];
-                    // Skip the optional frame count, byte count, seek table and quality.
-                    var encoder = 8 + ((flags & 1) != 0 ? 4 : 0) + ((flags & 2) != 0 ? 4 : 0)
-                        + ((flags & 4) != 0 ? 100 : 0) + ((flags & 8) != 0 ? 4 : 0);
-                    if (tag.Length >= encoder + 24 && (tag[encoder..].StartsWith("LAME"u8) || tag[encoder..].StartsWith("Lav"u8)))
-                    {
-                        var gap = tag[(encoder + 21)..];
-                        var delay = (gap[0] << 4) + (gap[1] >> 4);
-                        var padding = ((gap[1] & 15) << 8) + gap[2];
-                        index._leading = delay + DecoderDelay;
-                        trim = delay + Math.Max(DecoderDelay, padding);
-                    }
-
-                    offset += length;
-                    continue;
+                    return null;
                 }
+
+                // FFmpeg skips the information frame and honors LAME gapless metadata.
+                var flags = tag[7];
+                // Skip the optional frame count, byte count, seek table and quality.
+                var encoder = 8 + ((flags & 1) != 0 ? 4 : 0) + ((flags & 2) != 0 ? 4 : 0)
+                    + ((flags & 4) != 0 ? 100 : 0) + ((flags & 8) != 0 ? 4 : 0);
+                if (tag.Length >= encoder + 24 && (tag[encoder..].StartsWith("LAME"u8) || tag[encoder..].StartsWith("Lav"u8)))
+                {
+                    var gap = tag[(encoder + 21)..];
+                    var delay = (gap[0] << 4) + (gap[1] >> 4);
+                    var padding = ((gap[1] & 15) << 8) + gap[2];
+                    leading = delay + DecoderDelay;
+                    trailing = Math.Max(0, padding - DecoderDelay);
+                }
+
+                offset += length;
+                continue;
             }
 
             index._frames.Add((offset, side + ((frame[1] & 1) == 0 ? 2 : 0)));
             offset += length;
         }
 
-        index.Total = ((long)index._frames.Count * Samples) - trim;
-        index._frames.Add((offset, 0));
-        return index.Total > Samples ? index : null;
+        return firstFrame < index._frames.Count && FinishSegment(offset) && index.Total > Samples ? index : null;
+    }
+
+    // A CUE position is quantized to 1/75 s. Resolve the nearest representable
+    // cut back to the exact encoder join, without accumulating rounding errors.
+    internal IReadOnlyList<CueTrackBoundary>? Align(IReadOnlyList<CueTrackBoundary> tracks)
+    {
+        if (_segments.Count == 1)
+        {
+            return tracks;
+        }
+
+        var aligned = new List<CueTrackBoundary>(tracks.Count);
+        var part = 0;
+        var tolerance = (Rate + 75) / 150;
+        foreach (var track in tracks)
+        {
+            while (part + 1 < _segments.Count && track.StartSample >= _segments[part].End - tolerance)
+            {
+                part++;
+            }
+
+            var segment = _segments[part];
+            var start = Math.Abs(track.StartSample - segment.Start) <= tolerance ? segment.Start : track.StartSample;
+            var end = Math.Abs(track.EndSample - segment.End) <= tolerance ? segment.End : track.EndSample;
+            if (start < segment.Start || end > segment.End || start >= end)
+            {
+                // A single MP3 gapless header cannot trim an internal encoder restart.
+                return null;
+            }
+
+            aligned.Add(new CueTrackBoundary(track.Number, start, end));
+        }
+
+        return aligned;
     }
 
     internal Dictionary<long, Mp3Slice> Plan(Stream source, IReadOnlyList<CueTrackBoundary> tracks)
     {
         var slices = new Dictionary<long, Mp3Slice>();
+        var part = 0;
         foreach (var track in tracks)
         {
-            var start = track.StartSample + _leading;
-            var end = track.EndSample + _leading;
+            while (track.StartSample >= _segments[part].End)
+            {
+                part++;
+            }
+
+            var segment = _segments[part];
+            var start = track.StartSample - segment.Start + segment.Leading;
+            var end = track.EndSample - segment.Start + segment.Leading;
 
             // One original frame warms up the synthesis filter. A preceding silent
             // frame carries the reservoir so even a low bitrate cut can start independently.
@@ -130,15 +209,17 @@ internal sealed class Mp3Index
             var last = (int)((end + Samples - 1) / Samples);
             var delay = (int)(start - ((long)first * Samples)) + Samples - DecoderDelay;
             var padding = (int)(((long)last * Samples) - end) + DecoderDelay;
+            first += segment.FirstFrame;
+            last += segment.FirstFrame;
             var range = new FlacSlicePlan(_frames[first].Offset, _frames[last].Offset, track.StartSample, track.SampleCount);
-            var header = BuildPrefix(source, first, last, delay, padding);
+            var header = BuildPrefix(source, segment.FirstFrame, first, last, delay, padding);
             slices.Add(track.StartSample, new Mp3Slice(header, range));
         }
 
         return slices;
     }
 
-    private byte[] BuildPrefix(Stream source, int first, int last, int delay, int padding)
+    private byte[] BuildPrefix(Stream source, int floor, int first, int last, int delay, int padding)
     {
         // Two legal 320 kb/s frames provide space for Xing metadata and up to
         // 511 bytes of Layer III main data at every MPEG-1 sample rate.
@@ -154,7 +235,7 @@ internal sealed class Mp3Index
         prefix.AsSpan(0, 4).CopyTo(prefix.AsSpan(size));
 
         var pending = prefix.AsSpan(prefix.Length - 511);
-        for (var i = first - 1; i >= 0 && !pending.IsEmpty; i--)
+        for (var i = first - 1; i >= floor && !pending.IsEmpty; i--)
         {
             var end = _frames[i + 1].Offset;
             var take = (int)Math.Min(pending.Length, end - _frames[i].Offset - _frames[i].HeaderSize);

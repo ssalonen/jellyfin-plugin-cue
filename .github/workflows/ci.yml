@@ -18,7 +18,7 @@ jobs:
         with:
           dotnet-version: 10.0.x
       - run: dotnet test Jellyfin.Plugin.Cue.slnx -c Release
-      - name: Smoke test disposable Jellyfin with six generated MP3 variants
+      - name: Smoke test disposable Jellyfin with generated and concatenated MP3s
         run: bash tests/linux.sh
       - uses: actions/upload-artifact@v6
         with:

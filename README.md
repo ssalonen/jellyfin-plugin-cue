@@ -51,6 +51,19 @@ after changing this setting.
   a cut. Use the original recording for uninterrupted playback on those clients.
   If upgrading from 2.1, rescan and rebuild cue tracks to refresh the codec.
 
+### Concatenated MP3s
+
+Bitrate can change at a cut or inside a track. The MPEG-1 sample rate and channel
+count must stay constant. Plain frames without segment headers share one timeline,
+including any silence already encoded at the joins.
+
+For separately tagged recordings, place a CUE cut at each internal ID3v2 or
+Xing/Info header. Use the cumulative decoded duration of the segments, excluding
+encoder delay and padding where recorded. The plugin snaps cuts within half a
+CUE frame (about 6.7 ms) to the exact join. It starts a fresh bit reservoir there.
+If one virtual track would span a tagged restart, the plugin leaves the original
+file visible. A single MP3 gapless header can trim only the ends of a track.
+
 ## FLAC playback and library behavior
 
 - Parses the sidecar `.cue`, falling back to the `CUESHEET` Vorbis comment of the FLAC.
@@ -123,7 +136,7 @@ archives and runs the integration suite. On other platforms, set `JELLYFIN` and
 
 GitHub Actions runs the smoke test on pushes to main, pull requests and manual runs.
 It starts a disposable loopback-only Jellyfin instance with the built plugin and a
-new Music library. FFmpeg generates five seconds of seeded pink noise per case.
+new Music library. FFmpeg generates seeded pink noise for each case.
 
 | MP3 case | Sample rate | Channels | Encoder settings |
 |---|---:|---|---|
@@ -134,9 +147,22 @@ new Music library. FFmpeg generates five seconds of seeded pink noise per case.
 | HighRate | 48 kHz | stereo | 320 kb/s CBR, Info |
 | Average | 48 kHz | stereo | 96 kb/s ABR |
 
-The test checks 12 virtual tracks, stable IDs on rebuild, Jellyfin playback,
-HTTP ranges, unchanged source frames and exact decoded sample counts. It compares
-the rejoined audio against the full source with a tolerance of one 16-bit PCM
-unit. No recordings or external audio downloads are needed.
+Six more albums concatenate independently generated stereo MP3s at 44.1 kHz.
+The test verifies frame bitrates with ffprobe, then joins the files byte for byte.
+
+| Case | What it checks |
+|---|---|
+| 128 kb/s CBR → VBR | Cut on the change |
+| VBR → 128 kb/s CBR | Cut on the reverse change |
+| 128 → 320 kb/s CBR | Cut between two constant bitrates |
+| 128 kb/s CBR → VBR → 320 kb/s CBR | Both changes inside one virtual track |
+| Xing → Xing → Info | Independent encoder delay and padding without ID3 |
+| Info → Xing → Xing | Each part carries its own ID3v2 tag |
+
+The test checks 26 tracks, stable IDs on rebuild, Jellyfin playback, durations,
+HTTP ranges, unchanged compressed frames and exact decoded sample counts. It
+compares every track against its reference within one 16-bit PCM unit. For raw
+joins the reference is the continuous decode. For tagged joins each part is
+decoded separately before concatenation. No recordings are downloaded.
 
 On macOS, the same test also checks each track’s decoded sample count with Core Audio via `afconvert`.

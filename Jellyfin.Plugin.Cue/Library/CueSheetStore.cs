@@ -153,6 +153,17 @@ public class CueSheetStore
             _logger.LogDebug("Read {Path} as {Encoding}", cuePath, encoding);
 
             var boundaries = CueTimeline.Resolve(result.Sheet, rate, totalSamples, config.PregapPolicy);
+            if (mp3 is not null)
+            {
+                var aligned = mp3.Align(boundaries);
+                if (aligned is null)
+                {
+                    return CueAlbumResult.FromRejection("Each embedded MP3 header must line up with a CUE cut.");
+                }
+
+                boundaries = aligned;
+            }
+
             return boundaries.Count == 0
                 ? CueAlbumResult.FromRejection("The sheet resolved to no playable track.")
                 : CueAlbumResult.FromImage(
